@@ -2215,7 +2215,7 @@ async fn release_notes() -> Result<Vec<ReleaseNote>, String> {
             .build()
             .map_err(|e| e.to_string())?;
         let r = c
-            .get("https://api.github.com/repos/Jkeroromk/kerocam/releases?per_page=50")
+            .get("https://api.github.com/repos/Jkeroromk/KeroCam/releases?per_page=50")
             .header("Accept", "application/vnd.github+json")
             .send()
             .map_err(|e| e.to_string())?;

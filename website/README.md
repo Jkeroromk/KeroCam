@@ -14,7 +14,7 @@ npm run dev
 
 ## 部署到 Vercel
 
-1. Vercel → Add New → Project → 导入 `Jkeroromk/kerocam`。
+1. Vercel → Add New → Project → 导入 `Jkeroromk/KeroCam`。
 2. **Root Directory 选 `website`**（仓库根目录是桌面应用，不是网站）。
 3. Framework 会自动识别为 Next.js，其他保持默认，点 Deploy。
 4. 可选的环境变量：
