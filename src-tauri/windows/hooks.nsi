@@ -16,13 +16,33 @@
 ; deletes app data when its checkbox is ticked, and /S never shows it.
 ; Only the old app's own files are deleted by name, never the whole folder,
 ; so a custom install folder that holds anything else keeps it.
+;
+; Shortcuts: an update started from inside the app runs with /UPDATE, and in
+; that mode Tauri's installer creates no shortcuts at all. Going from KillCam to
+; KeroCam that way removed the KillCam shortcut and never made a KeroCam one.
+; So when an old KillCam is found (its folder, or the HKCU\Software\Jkeroro\KillCam
+; key the 2.2 hook left behind), the KeroCam Start menu shortcut is created
+; once, plus a desktop one if KillCam had one there.
 
 Var KeroOldDir
+Var KeroMigrating
+Var KeroOldDesktopLnk
 
 !macro NSIS_HOOK_PREINSTALL
+  StrCpy $KeroMigrating 0
+  StrCpy $KeroOldDesktopLnk 0
   ReadRegStr $KeroOldDir HKCU "Software\Jkeroro\KillCam" ""
-  ${If} $KeroOldDir == ""
+  ${If} $KeroOldDir != ""
+    StrCpy $KeroMigrating 1
+  ${Else}
     StrCpy $KeroOldDir "$LOCALAPPDATA\KillCam"
+  ${EndIf}
+  ${If} ${FileExists} "$KeroOldDir\killcam.exe"
+  ${OrIf} ${FileExists} "$KeroOldDir\uninstall.exe"
+    StrCpy $KeroMigrating 1
+  ${EndIf}
+  ${If} ${FileExists} "$DESKTOP\KillCam.lnk"
+    StrCpy $KeroOldDesktopLnk 1
   ${EndIf}
   ${If} $KeroOldDir != $INSTDIR
     ; a running old app holds its exe open, and its uninstaller gives up
@@ -49,4 +69,16 @@ Var KeroOldDir
   RMDir "$SMPROGRAMS\KillCam"
   ; KeroCam writes its own startup entry on first launch if the setting is on
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "KillCam"
+!macroend
+
+!macro NSIS_HOOK_POSTINSTALL
+  ${If} $KeroMigrating = 1
+    ${IfNot} ${FileExists} "$SMPROGRAMS\${PRODUCTNAME}.lnk"
+      CreateShortcut "$SMPROGRAMS\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+    ${If} $KeroOldDesktopLnk = 1
+    ${AndIfNot} ${FileExists} "$DESKTOP\${PRODUCTNAME}.lnk"
+      CreateShortcut "$DESKTOP\${PRODUCTNAME}.lnk" "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${EndIf}
+  ${EndIf}
 !macroend
