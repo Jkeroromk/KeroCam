@@ -7,7 +7,7 @@
 **免费、无广告的 PUBG / 英雄联盟自动高光录制。**
 打开游戏就开始录，打完自动剪出击杀、多杀、吃鸡、胜利的片段。
 
-[下载最新版](https://github.com/Jkeroromk/kerocam/releases/latest) · [常见问题](#常见问题) · [反馈问题](https://github.com/Jkeroromk/kerocam/issues)
+[下载最新版](https://github.com/Jkeroromk/KeroCam/releases/latest) · [常见问题](#常见问题) · [反馈问题](https://github.com/Jkeroromk/KeroCam/issues)
 
 > KillCam 已改名为 **KeroCam**。已经装了旧版的不用重新下载，照常更新就行，设置和录像都会保留。
 
@@ -42,7 +42,7 @@
 
 ## 下载安装
 
-1. 到 [Releases](https://github.com/Jkeroromk/kerocam/releases/latest) 下载 `KeroCam_x.x.x_x64-setup.exe`。
+1. 到 [Releases](https://github.com/Jkeroromk/KeroCam/releases/latest) 下载 `KeroCam_x.x.x_x64-setup.exe`。
 2. 双击安装。不需要管理员权限，FFmpeg 已经打包在里面，不用另外装。
 3. 如果弹出 **「Windows 已保护你的电脑」**：点 **「更多信息」→「仍要运行」**。
    这是因为 KeroCam 是免费的个人项目，还没有购买微软的代码签名证书。代码全部公开在这个仓库里，可以自己检查。
@@ -103,7 +103,7 @@ KeroCam 不注入游戏、不读写游戏内存、不修改任何游戏文件。
 
 ## 反馈
 
-遇到问题或者有想要的功能，欢迎在 [Issues](https://github.com/Jkeroromk/kerocam/issues) 里提。附上截图和大概发生的时间会更好查。
+遇到问题或者有想要的功能，欢迎在 [Issues](https://github.com/Jkeroromk/KeroCam/issues) 里提。附上截图和大概发生的时间会更好查。
 
 ## 隐私与安全
 

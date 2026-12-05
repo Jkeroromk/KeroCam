@@ -6,8 +6,8 @@ import { t } from "../lib/i18n";
 import { Button, Spinner } from "./ui";
 import { Notes } from "./UpdateCard";
 
-const RELEASES = "https://github.com/Jkeroromk/kerocam/releases";
-const ISSUES = "https://github.com/Jkeroromk/kerocam/issues";
+const RELEASES = "https://github.com/Jkeroromk/KeroCam/releases";
+const ISSUES = "https://github.com/Jkeroromk/KeroCam/issues";
 
 /** What KeroCam does, in a few lines: the same list as the README. */
 function features(): [string, string][] {
