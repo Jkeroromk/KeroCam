@@ -187,7 +187,7 @@ function AccountForm(props: { settings: Settings; onSaved: (s: Settings) => void
           <Button kind="ghost" small onClick={() => setShow(!show)} title={show ? t("隐藏", "Hide") : t("显示", "Show")}>
             {show ? <EyeOff size={16} /> : <Eye size={16} />}
           </Button>
-          <Button kind="primary" small onClick={save} disabled={state.busy || !a.riotId.includes("#") || !a.apiKey}>
+          <Button kind="primary" small onClick={save} disabled={state.busy || !/[#＃]/.test(a.riotId) || !a.apiKey}>
             {state.busy ? <Spinner /> : t("验证并保存", "Verify & save")}
           </Button>
         </div>

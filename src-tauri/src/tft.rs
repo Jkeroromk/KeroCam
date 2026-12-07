@@ -354,7 +354,7 @@ impl Riot {
     pub fn new(key: &str, platform: &str) -> Self {
         let p = platform.trim().to_lowercase();
         Self {
-            key: key.trim().to_string(),
+            key: clean_key(key),
             platform: if p.is_empty() { "na1".into() } else { p },
             client: client(),
             sent: VecDeque::new(),
@@ -402,13 +402,11 @@ impl Riot {
                         .min(130);
                     std::thread::sleep(Duration::from_secs(wait));
                 }
-                401 | 403 => {
-                    return Err(tr(
-                        "Riot API Key 无效或已过期（开发者 Key 每 24 小时要在 developer.riotgames.com 重新生成）",
-                        "Riot API key is invalid or expired (development keys must be regenerated every 24 hours at developer.riotgames.com)",
-                    ))
+                401 | 403 | 404 => {
+                    let body: Value = resp.json().unwrap_or(Value::Null);
+                    let said = body.pointer("/status/message").and_then(|m| m.as_str()).unwrap_or("").to_string();
+                    return Err(refusal(url, status, &said));
                 }
-                404 => return Err(tr("找不到（404）：检查 Riot ID 和服务器", "Not found (404): check the Riot ID and server")),
                 503 | 500 | 502 | 504 => std::thread::sleep(Duration::from_secs(3)),
                 s => return Err(tr(format!("Riot API 返回 {s}"), format!("Riot API returned {s}"))),
             }
@@ -418,8 +416,8 @@ impl Riot {
 
     /// "Name#TAG" -> puuid
     pub fn puuid(&mut self, riot_id: &str) -> Result<String, String> {
+        let riot_id = riot_id.trim().replace('＃', "#");
         let (name, tag) = riot_id
-            .trim()
             .rsplit_once('#')
             .filter(|(n, t)| !n.trim().is_empty() && !t.trim().is_empty())
             .ok_or_else(|| tr("Riot ID 要写成 名字#标签，比如 Jason#NA1", "Write the Riot ID as name#tag, e.g. Jason#NA1"))?;
@@ -480,6 +478,50 @@ impl Riot {
         }
         out.truncate(n);
         Ok(out)
+    }
+}
+
+/// A pasted key keeps only what a key can hold: copying from a web page can
+/// bring along zero-width or other invisible characters that make Riot refuse it.
+pub fn clean_key(key: &str) -> String {
+    key.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
+}
+
+/// Which request Riot refused, in words, and what to do about it.
+pub fn refusal(url: &str, status: u16, said: &str) -> String {
+    let (zh_what, en_what) = if url.contains("/riot/account/") {
+        ("查询 Riot 账号", "looking up the Riot account")
+    } else if url.contains("/tft/match/") {
+        ("读取云顶对局", "reading TFT matches")
+    } else if url.contains("/tft/league/") {
+        ("读取云顶排行榜", "reading the TFT ladder")
+    } else {
+        ("请求", "the request")
+    };
+    let said_zh = if said.is_empty() { String::new() } else { format!("，Riot 说：{said}") };
+    let said_en = if said.is_empty() { String::new() } else { format!("; Riot says: {said}") };
+    match status {
+        404 if url.contains("/riot/account/") => tr(
+            format!("找不到这个 Riot ID（404{said_zh}）：检查名字和 # 后面的标签"),
+            format!("No such Riot ID (404{said_en}): check the name and the tag after #"),
+        ),
+        404 => tr(format!("{zh_what}时找不到（404{said_zh}）"), format!("Not found while {en_what} (404{said_en})")),
+        403 if !url.contains("/riot/account/") => tr(
+            format!(
+                "Key 能查到账号，但没有云顶接口的权限（{zh_what}时 403{said_zh}）。英雄联盟的 Personal / Production Key 不能读云顶，要用 developer.riotgames.com 首页的开发者 Key，或单独为云顶申请的 Key"
+            ),
+            format!(
+                "The key can look up accounts but has no access to TFT ({en_what} returned 403{said_en}). A League personal / production key can't read TFT: use the development key on developer.riotgames.com or a key registered for TFT"
+            ),
+        ),
+        _ => tr(
+            format!(
+                "{zh_what}时被拒绝（{status}{said_zh}）：Key 无效或已过期。开发者 Key 每 24 小时失效，到 developer.riotgames.com 点 REGENERATE 后重新复制整串"
+            ),
+            format!(
+                "Refused while {en_what} ({status}{said_en}): the key is invalid or expired. Development keys expire every 24 hours: click REGENERATE at developer.riotgames.com and copy the whole key again"
+            ),
+        ),
     }
 }
 
@@ -959,6 +1001,16 @@ mod tests {
         let champ = a["champions"].as_array().unwrap().iter().find(|c| c["id"] == "TFT13_Jinx").unwrap();
         assert_eq!(champ["builds"][0]["games"], 4);
         assert_eq!(a["augments"][0]["id"], "TFT13_Augment_Thing");
+    }
+
+    #[test]
+    fn keys_and_refusals() {
+        assert_eq!(clean_key(" RGAPI-2ffa87b9-102d\u{200b}\n"), "RGAPI-2ffa87b9-102d");
+        let acct = "https://americas.api.riotgames.com/riot/account/v1/accounts/by-riot-id/x/y";
+        let tft = "https://americas.api.riotgames.com/tft/match/v1/matches/by-puuid/p/ids?count=20";
+        assert!(refusal(acct, 403, "Forbidden").contains("过期"));
+        assert!(refusal(acct, 404, "").contains("Riot ID"));
+        assert!(refusal(tft, 403, "Forbidden").contains("没有云顶接口"));
     }
 
     #[test]
