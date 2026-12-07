@@ -1,11 +1,33 @@
-# Push a tag like v1.2 (scripts/release.ps1 does it) -> GitHub builds the
-# installer, signs the update and publishes a release with latest.json, which
-# installed copies of KeroCam check for updates.
+# Publishes a new KeroCam version: GitHub builds the installer, signs the
+# update and publishes a release with latest.json, which installed copies of
+# KeroCam check for updates.
+#
+# Three ways in:
+# - Merge a PR into main (app code changed): the version goes up by one
+#   (2.4 -> 2.5) on its own, and that version is published. Changes to only the
+#   website, docs, *.md or workflows don't publish anything.
+# - "Run workflow" on the Actions tab: same, and you may type a version
+#   (e.g. 3.0); leave it empty for the next one.
+# - Push a tag like v2.5 yourself (scripts/release.ps1 does it): publishes the
+#   version already in the files, as before.
 name: Release
 
 on:
   push:
+    branches: [main]
+    paths-ignore: ["website/**", "docs/**", "*.md", ".github/**"]
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "版本号，如 2.5 或 3.0（留空 = 下一个版本）"
+        required: false
+        default: ""
+
+# one release at a time, in order; a merge made during a build waits its turn
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -13,13 +35,127 @@ permissions:
   deployments: write
 
 jobs:
+  # Decide the version, commit it to main, write the release notes.
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.ver.outputs.skip }}
+      tag: ${{ steps.ver.outputs.tag }}
+      sha: ${{ steps.commit.outputs.sha }}
+      notes: ${{ steps.notes.outputs.body }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # the newest main (not the merge that started this run, in case a
+          # release has bumped the version since), full history + tags for
+          # the commit list in the release notes
+          ref: ${{ github.ref_type == 'tag' && github.ref || 'main' }}
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      # Which version to publish, and whether to raise the version in the files first.
+      - name: Pick the version
+        id: ver
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          HEAD_MESSAGE: ${{ github.event.head_commit.message }}
+        run: |
+          set -euo pipefail
+          short() { echo "v$1" | sed -E 's/^(v[0-9]+\.[0-9]+)\.0$/\1/'; }
+          is_bump='^v[0-9]+\.[0-9]+(\.[0-9]+)?( \(#[0-9]+\))?$'
+          current="$(node -p "require('./package.json').version")"
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "tag=$GITHUB_REF_NAME" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # a version commit pushed by scripts/release.ps1: its tag push publishes it
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && grep -qE "$is_bump" <<<"$(head -n1 <<<"$HEAD_MESSAGE")"; then
+            echo "Version commit; the tag push publishes it."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          cur_tag="$(short "$current")"
+          if ! git rev-parse -q --verify "refs/tags/$cur_tag" >/dev/null; then
+            # the files hold a version that was never published (e.g. its build
+            # failed): publish that one instead of skipping a number
+            echo "tag=$cur_tag" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # nothing new since the last release (another run already took it)
+          if [ "$GITHUB_EVENT_NAME" = "push" ] && \
+             [ -z "$(git log "$cur_tag..HEAD" --no-merges --pretty=%s | grep -vE "$is_bump" || true)" ]; then
+            echo "Nothing new since $cur_tag."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          next="$(node scripts/bump-version.mjs "${INPUT_VERSION:-next}")"
+          echo "tag=$(short "$next")" >> "$GITHUB_OUTPUT"
+          echo "version=$next" >> "$GITHUB_OUTPUT"
+          echo "Publishing $(short "$next") (was $current)"
+
+      # commit the new version to main; the tag itself is made with the release
+      - name: Commit the version
+        id: commit
+        if: steps.ver.outputs.skip != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ steps.ver.outputs.version }}" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
+            git commit -m "v${{ steps.ver.outputs.version }}"
+            git pull --rebase origin main   # a merge may have landed meanwhile
+            git push origin HEAD:main
+          fi
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      # What changed, shown on the Release page and in KeroCam's update prompt:
+      # the notes written on the Release page if it was created there first,
+      # otherwise the commit messages since the previous version (without the
+      # version commits themselves, e.g. "v2.4.0" or "v2.4.0 (#13)", and
+      # commits starting with "Website" or "CI", which users don't need).
+      - name: Release notes
+        id: notes
+        if: steps.ver.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          body="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq '.body // ""' 2>/dev/null)" || body=""
+          if [ -z "$body" ]; then
+            prev="$(git describe --tags --abbrev=0 --match 'v*' HEAD^ 2>/dev/null || true)"
+            if [ -n "$prev" ]; then
+              body="$(git log "$prev..HEAD" --no-merges --pretty='- %s' \
+                | grep -v -E '^- (v[0-9]+\.[0-9]+(\.[0-9]+)?( \(#[0-9]+\))?$|Website|CI\b)' || true)"
+            fi
+          fi
+          [ -z "$body" ] && body="KeroCam $TAG"
+          {
+            echo "body<<__KEROCAM_NOTES__"
+            echo "$body"
+            echo "__KEROCAM_NOTES__"
+          } >> "$GITHUB_OUTPUT"
+          echo "$body"
+
   windows:
+    needs: prepare
+    if: needs.prepare.outputs.skip != 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          # full history + tags, for the commit list in the release notes
-          fetch-depth: 0
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - uses: actions/setup-node@v4
         with:
@@ -56,32 +192,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ffmpeg raw audio input options failed" }
           Remove-Item smoke* -ErrorAction SilentlyContinue
 
-      # What changed, shown on the Release page and in KeroCam's update prompt:
-      # the notes written on the Release page if it was created there first,
-      # otherwise the commit messages since the previous version.
-      - name: Release notes
-        id: notes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          tag="$GITHUB_REF_NAME"
-          # no Release yet (tag pushed by `npm run release`) -> the call fails, body stays empty
-          body="$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.body // ""' 2>/dev/null)" || body=""
-          if [ -z "$body" ]; then
-            prev="$(git describe --tags --abbrev=0 "$tag^" 2>/dev/null || true)"
-            if [ -n "$prev" ]; then
-              body="$(git log "$prev..$tag" --no-merges --pretty='- %s' | grep -v -E '^- (v[0-9]+\.[0-9]+(\.[0-9]+)?$|Website)' || true)"
-            fi
-          fi
-          [ -z "$body" ] && body="KeroCam $tag"
-          {
-            echo "body<<__KEROCAM_NOTES__"
-            echo "$body"
-            echo "__KEROCAM_NOTES__"
-          } >> "$GITHUB_OUTPUT"
-          echo "$body"
-
       - name: Build and publish
         uses: tauri-apps/tauri-action@v0
         env:
@@ -89,9 +199,10 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: KeroCam ${{ github.ref_name }}
-          releaseBody: ${{ steps.notes.outputs.body }}
+          tagName: ${{ needs.prepare.outputs.tag }}
+          releaseName: KeroCam ${{ needs.prepare.outputs.tag }}
+          releaseBody: ${{ needs.prepare.outputs.notes }}
+          releaseCommitish: ${{ needs.prepare.outputs.sha }}
           releaseDraft: false
           prerelease: false
           args: --config src-tauri/tauri.release.json

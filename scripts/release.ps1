@@ -1,6 +1,7 @@
-# Usage: npm run release -- 0.2.0
-# Sets the version everywhere, commits, tags v<version> and pushes.
-# GitHub Actions then builds and publishes the release.
+# Usage: npm run release -- 2.5
+# Not needed any more: merging into main publishes the next version on its own
+# (.github/workflows/release.yml). This still works for a by-hand release:
+# sets the version everywhere, commits, tags v<version> and pushes.
 param([Parameter(Mandatory = $true)][string]$Version)
 $ErrorActionPreference = "Stop"
 if ($Version -notmatch '^\d+\.\d+(\.\d+)?$') { throw "版本号格式：2.1 或 2.1.0" }
