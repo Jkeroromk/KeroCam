@@ -16,6 +16,7 @@ mod recorder;
 mod route;
 mod settings;
 mod sound;
+mod tft;
 
 use library::{ExportOptions, Lib, MatchRecord};
 use recorder::{in_spans, now_ms, LiveStats, Recording, StartOptions};
@@ -1447,6 +1448,61 @@ async fn match_route(app: AppHandle, st: State<'_, St>, id: String) -> Result<Ro
     .await
 }
 
+fn tft_cache(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(|e| e.to_string())?.join("tft"))
+}
+
+/// TFT champions, traits, items (with recipes) and augments for the current set.
+#[tauri::command]
+async fn tft_static(app: AppHandle, force: bool) -> Result<serde_json::Value, String> {
+    let cache = tft_cache(&app)?;
+    blocking(move || tft::static_data(&cache, i18n::en(), force)).await
+}
+
+/// Checks the Riot ID and key: the puuid and how many recent TFT games there are.
+#[tauri::command]
+async fn verify_tft(riot_id: String, api_key: String, platform: String) -> Result<serde_json::Value, String> {
+    blocking(move || {
+        let mut api = tft::Riot::new(&api_key, &platform);
+        let puuid = api.puuid(&riot_id)?;
+        let ids = api.match_ids(&puuid, 20)?;
+        Ok(serde_json::json!({ "recentMatches": ids.len() }))
+    })
+    .await
+}
+
+/// The player's recent TFT games, for post-game review.
+#[tauri::command]
+async fn tft_history(app: AppHandle, st: State<'_, St>, count: Option<u32>) -> Result<serde_json::Value, String> {
+    let cache = tft_cache(&app)?;
+    let t = lk(&st.settings).tft.clone();
+    if t.api_key.trim().is_empty() || t.riot_id.trim().is_empty() {
+        return Err(i18n::tr("先填 Riot ID 和 API Key", "Enter your Riot ID and API key first"));
+    }
+    blocking(move || tft::history(&cache, &t.api_key, &t.platform, &t.riot_id, count.unwrap_or(20).clamp(1, 60))).await
+}
+
+/// Comp / item / augment stats from top players' recent matches. Without
+/// `refresh` only the last saved result (or null); a refresh takes a couple of
+/// minutes on a development key and reports "tft-progress" [done, total].
+#[tauri::command]
+async fn tft_meta(app: AppHandle, st: State<'_, St>, refresh: bool) -> Result<serde_json::Value, String> {
+    let cache = tft_cache(&app)?;
+    if !refresh {
+        return Ok(tft::cached_meta(&cache).unwrap_or(serde_json::Value::Null));
+    }
+    let t = lk(&st.settings).tft.clone();
+    if t.api_key.trim().is_empty() {
+        return Err(i18n::tr("先填 Riot API Key", "Enter your Riot API key first"));
+    }
+    blocking(move || {
+        tft::refresh_meta(&cache, &t.api_key, &t.platform, 20, 4, |done, total| {
+            let _ = app.emit("tft-progress", (done, total));
+        })
+    })
+    .await
+}
+
 /// A champion's square portrait, cached locally (None while offline).
 #[tauri::command]
 async fn champion_icon(app: AppHandle, key: String) -> Result<Option<String>, String> {
@@ -2045,6 +2101,9 @@ async fn export_diagnostics(st: State<'_, St>, path: String) -> Result<(), Strin
         if !s.pubg.api_key.is_empty() {
             s.pubg.api_key = "（已填写，已隐藏）".into();
         }
+        if !s.tft.api_key.is_empty() {
+            s.tft.api_key = "（已填写，已隐藏）".into();
+        }
         let _ = writeln!(out, "{}", serde_json::to_string_pretty(&s).unwrap_or_default());
 
         let _ = writeln!(out, "\n===== 状态 =====");
@@ -2526,6 +2585,10 @@ pub fn run() {
             game_info,
             game_icons,
             champion_icon,
+            tft_static,
+            verify_tft,
+            tft_history,
+            tft_meta,
             list_audio_devices,
             start_audio_monitor,
             stop_audio_monitor,

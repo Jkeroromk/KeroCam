@@ -210,6 +210,27 @@ impl PubgSettings {
     }
 }
 
+/// Teamfight Tactics helper: Riot account for post-game review and comp stats.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct TftSettings {
+    /// "name#tag"
+    pub riot_id: String,
+    pub api_key: String,
+    /// Riot platform: na1, euw1, kr, jp1, oc1, sg2 ...
+    pub platform: String,
+}
+
+impl Default for TftSettings {
+    fn default() -> Self {
+        Self {
+            riot_id: String::new(),
+            api_key: String::new(),
+            platform: "na1".into(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Hotkeys {
@@ -246,6 +267,7 @@ pub struct Settings {
     /// game id -> its settings (see Settings::game)
     pub game_settings: BTreeMap<String, GameSettings>,
     pub pubg: PubgSettings,
+    pub tft: TftSettings,
     pub hotkeys: Hotkeys,
     /// shift applied to telemetry timestamps when placing them on the video
     pub telemetry_offset_ms: i64,
@@ -285,6 +307,7 @@ impl Default for Settings {
                 .map(|g| (g.id().to_string(), GameSettings::for_game(g)))
                 .collect(),
             pubg: PubgSettings::default(),
+            tft: TftSettings::default(),
             hotkeys: Hotkeys::default(),
             telemetry_offset_ms: 0,
             screen_detect: true,

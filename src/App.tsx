@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { BarChart3, Clapperboard, Crosshair, Film, Settings2 } from "lucide-react";
+import { BarChart3, Clapperboard, Crosshair, Film, Hexagon, Settings2 } from "lucide-react";
 import { api, on, type GameId, type Settings, type Status } from "./lib/api";
 import { clock, gameName, shortVersion } from "./lib/format";
 import Onboarding from "./onboarding/Onboarding";
@@ -9,6 +9,7 @@ import MatchView from "./pages/MatchView";
 import SettingsPage from "./pages/SettingsPage";
 import StatsPage from "./pages/StatsPage";
 import EditPage from "./pages/EditPage";
+import TftPage from "./pages/TftPage";
 import { loadEdit } from "./lib/edit";
 import { Spinner } from "./components/ui";
 import { UpdateCard } from "./components/UpdateCard";
@@ -16,7 +17,7 @@ import { AccountButton } from "./components/AccountButton";
 import { AboutDialog, lastSeenVersion } from "./components/AboutDialog";
 import { label, resolveLang, setLang, t } from "./lib/i18n";
 
-type Page = { name: "home" } | { name: "library" } | { name: "match"; id: string } | { name: "stats" } | { name: "edit" } | { name: "settings" };
+type Page = { name: "home" } | { name: "library" } | { name: "match"; id: string } | { name: "stats" } | { name: "edit" } | { name: "tft" } | { name: "settings" };
 
 export default function App() {
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -100,7 +101,7 @@ export default function App() {
     return <Onboarding key={uiLang} initial={settings} onDone={(s) => setSettings(s)} onLanguage={(language) => setSettings({ ...settings, language })} />;
   }
 
-  const nav = (name: "home" | "library" | "stats" | "edit" | "settings") => setPage({ name } as Page);
+  const nav = (name: "home" | "library" | "stats" | "edit" | "tft" | "settings") => setPage({ name } as Page);
   const current = page.name === "match" ? "library" : page.name;
 
   return (
@@ -123,6 +124,9 @@ export default function App() {
           <button type="button" className={current === "edit" ? "is-on" : ""} onClick={() => nav("edit")}>
             <Clapperboard size={18} /> {t("剪辑", "Edit")}
             {editCount > 0 && <span className="nav-badge">{editCount}</span>}
+          </button>
+          <button type="button" className={current === "tft" ? "is-on" : ""} onClick={() => nav("tft")}>
+            <Hexagon size={18} /> {t("云顶", "TFT")}
           </button>
           <button type="button" className={current === "settings" ? "is-on" : ""} onClick={() => nav("settings")}>
             <Settings2 size={18} /> {t("设置", "Settings")}
@@ -161,6 +165,7 @@ export default function App() {
         {page.name === "match" && <MatchView id={page.id} back={() => nav("library")} libVersion={libVersion} openEdit={() => nav("edit")} />}
         {page.name === "edit" && <EditPage openLibrary={() => nav("library")} openMatch={(id) => setPage({ name: "match", id })} />}
         {page.name === "stats" && <StatsPage game={game} setGame={setGame} libVersion={libVersion} openMatch={(id) => setPage({ name: "match", id })} />}
+        {page.name === "tft" && <TftPage settings={settings} onSaved={setSettings} />}
         {page.name === "settings" && <SettingsPage game={game} settings={settings} onSaved={setSettings} status={status} onAbout={() => setAbout("about")} />}
       </main>
       {about && <AboutDialog version={version} updated={about === "updated"} onClose={() => setAbout(null)} />}
