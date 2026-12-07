@@ -35,10 +35,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           kept="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')"
+          # runs started by a tag are matched to their release; runs started by
+          # a merge to main (newest first) keep the newest three
+          main_runs=0
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?per_page=100" \
             --jq '.workflow_runs[] | select(.status == "completed") | "\(.id) \(.head_branch)"' |
           while read -r id tag; do
-            if ! grep -qx "$tag" <<<"$kept"; then
+            if [ "$tag" = "main" ]; then
+              main_runs=$((main_runs + 1))
+              if [ "$main_runs" -gt 3 ]; then
+                echo "Deleting old build record $id"
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"
+              fi
+            elif ! grep -qx "$tag" <<<"$kept"; then
               echo "Deleting build record of $tag"
               gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id"
             fi
