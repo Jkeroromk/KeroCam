@@ -143,13 +143,21 @@ function newer(a: string, b: string): boolean {
 const SEEN = "kc.seenVersion";
 
 /** The version the user last opened, and remember this one. Null on the very
- *  first run (nothing to announce then). */
-export function lastSeenVersion(current: string): string | null {
+ *  first run (nothing to announce then). Kept in settings.json: localStorage
+ *  didn't survive restarts, so the notes opened on every launch. Versions
+ *  before this only wrote localStorage, so that's read once as the fallback. */
+export async function lastSeenVersion(current: string): Promise<string | null> {
+  let legacy: string | null = null;
   try {
-    const seen = localStorage.getItem(SEEN);
+    legacy = localStorage.getItem(SEEN);
     localStorage.setItem(SEEN, current);
-    return seen;
   } catch {
-    return null;
+    /* settings.json alone */
+  }
+  try {
+    return (await api.uiSet(SEEN, current)) ?? legacy;
+  } catch {
+    // no answer from the backend: rather miss the notes than show them every launch
+    return current;
   }
 }

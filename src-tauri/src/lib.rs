@@ -1177,6 +1177,24 @@ fn get_settings(st: State<'_, St>) -> Settings {
     lk(&st.settings).clone()
 }
 
+/// UI memory kept in settings.json (see Settings::ui_state).
+#[tauri::command]
+fn ui_get(st: State<'_, St>, key: String) -> Option<String> {
+    lk(&st.settings).ui_state.get(&key).cloned()
+}
+
+/// Store `value` under `key` and return what was there before.
+#[tauri::command]
+fn ui_set(st: State<'_, St>, key: String, value: String) -> Result<Option<String>, String> {
+    let mut s = lk(&st.settings);
+    if s.ui_state.get(&key) == Some(&value) {
+        return Ok(Some(value));
+    }
+    let before = s.ui_state.insert(key, value);
+    settings::save(&st.config_dir, &s)?;
+    Ok(before)
+}
+
 #[tauri::command]
 fn save_settings(
     app: AppHandle,
@@ -1195,6 +1213,8 @@ fn save_settings(
         login_changed = s.launch_at_login != settings.launch_at_login;
         lang_changed = s.language != settings.language;
         let name_changed = s.pubg.player_name != settings.pubg.player_name;
+        // written by ui_set only: a page holding older settings doesn't undo it
+        settings.ui_state = std::mem::take(&mut s.ui_state);
         *s = settings;
         if name_changed {
             s.pubg.account_id = None;
@@ -2493,6 +2513,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings,
+            ui_get,
+            ui_set,
             save_settings,
             show_main_window,
             close_mini,
