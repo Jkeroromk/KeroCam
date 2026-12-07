@@ -46,6 +46,8 @@ export interface Settings {
   /** re-encode recordings older than compressAfterDays to AV1 */
   compressOld: boolean;
   compressAfterDays: number;
+  /** UI memory (last opened version, update put off); written by uiSet only */
+  uiState?: Record<string, string>;
 }
 
 /** a spot on the PUBG map: x / y from 0 to 1 */
@@ -427,6 +429,10 @@ export interface StorageInfo {
 export const api = {
   getSettings: () => invoke<Settings>("get_settings"),
   saveSettings: (settings: Settings) => invoke<string[]>("save_settings", { settings }),
+  /** small UI memory kept in settings.json (survives restarts, unlike localStorage) */
+  uiGet: (key: string) => invoke<string | null>("ui_get", { key }),
+  /** store a value, returns the one before (null: none) */
+  uiSet: (key: string, value: string) => invoke<string | null>("ui_set", { key, value }),
   getStatus: () => invoke<Status>("get_status"),
   detectHardware: (force = false) => invoke<HardwareInfo>("detect_hardware", { force }),
   listMonitors: () => invoke<MonitorInfo[]>("list_monitors"),

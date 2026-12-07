@@ -7,7 +7,14 @@ import { t } from "../lib/i18n";
 
 const DISMISSED = "kc.updateLater";
 
-function dismissedFor(version: string) {
+/** 稍后 was pressed for this version (kept in settings.json; localStorage as
+ *  the fallback for what older versions wrote) */
+async function dismissedFor(version: string): Promise<boolean> {
+  try {
+    if ((await api.uiGet(DISMISSED)) === version) return true;
+  } catch {
+    /* fall through */
+  }
   try {
     return localStorage.getItem(DISMISSED) === version;
   } catch {
@@ -16,6 +23,7 @@ function dismissedFor(version: string) {
 }
 
 function dismiss(version: string) {
+  api.uiSet(DISMISSED, version).catch(() => {});
   try {
     localStorage.setItem(DISMISSED, version);
   } catch {
@@ -35,7 +43,12 @@ export function UpdateCard(props: { status: Status | null }) {
 
   // a new version: show it once, but not while playing
   useEffect(() => {
-    if (u && !busyGame && !dismissedFor(u.version)) setOpen(true);
+    if (!u || busyGame) return;
+    let live = true;
+    dismissedFor(u.version).then((d) => live && !d && setOpen(true));
+    return () => {
+      live = false;
+    };
   }, [u?.version, busyGame]);
 
   // "已是最新" fades back to the plain button after a few seconds

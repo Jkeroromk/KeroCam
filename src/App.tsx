@@ -78,8 +78,10 @@ export default function App() {
     if (announced.current || !version || setUpBefore.current === null || busy) return;
     announced.current = true;
     const now = shortVersion(version);
-    const seen = lastSeenVersion(now);
-    if (setUpBefore.current && seen !== now) setAbout("updated");
+    const setUp = setUpBefore.current;
+    lastSeenVersion(now).then((seen) => {
+      if (setUp && seen !== now) setAbout("updated");
+    });
   }, [version, busy, settings != null]);
 
   // every text below reads the language when it renders

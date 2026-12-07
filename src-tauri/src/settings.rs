@@ -262,6 +262,10 @@ pub struct Settings {
     /// re-encode recordings older than `compress_after_days` to AV1 in the background
     pub compress_old: bool,
     pub compress_after_days: u32,
+    /// small UI memory that must survive restarts (last opened version, the
+    /// update put off with 稍后). Was in the webview's localStorage, which
+    /// didn't reliably survive, so those popups came back every launch.
+    pub ui_state: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -290,6 +294,7 @@ impl Default for Settings {
             language: "auto".into(),
             compress_old: true,
             compress_after_days: 14,
+            ui_state: BTreeMap::new(),
         }
     }
 }
