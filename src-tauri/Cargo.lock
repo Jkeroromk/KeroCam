@@ -2128,6 +2128,7 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
  "wasapi",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

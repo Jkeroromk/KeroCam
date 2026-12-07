@@ -34,6 +34,8 @@ export interface Settings {
   /** per game: auto recording, what to keep, highlight rules */
   gameSettings: Record<GameId, GameSettings>;
   pubg: { playerName: string; apiKey: string; shard: string; accountId: string | null };
+  /** Teamfight Tactics helper: Riot account for review and comp stats */
+  tft: TftAccount;
   hotkeys: { highlight: string; toggleRecord: string };
   telemetryOffsetMs: number;
   screenDetect: boolean;
@@ -48,6 +50,93 @@ export interface Settings {
   compressAfterDays: number;
   /** UI memory (last opened version, update put off); written by uiSet only */
   uiState?: Record<string, string>;
+}
+
+export interface TftAccount {
+  /** name#tag */
+  riotId: string;
+  apiKey: string;
+  /** na1, euw1, kr, jp1, oc1, sg2 ... */
+  platform: string;
+}
+
+export interface TftNamed {
+  name: string;
+  icon: string;
+  desc?: string;
+}
+
+export interface TftChampion {
+  id: string;
+  name: string;
+  cost: number;
+  traits: string[];
+  icon: string;
+  ability: { name: string; desc: string };
+}
+
+export interface TftTrait {
+  id: string;
+  name: string;
+  desc: string;
+  icon: string;
+  breakpoints: { min: number; max: number; style: number }[];
+}
+
+export interface TftStatic {
+  set: { number: number; name: string };
+  champions: TftChampion[];
+  traits: TftTrait[];
+  components: (TftNamed & { id: string })[];
+  recipes: (TftNamed & { id: string; from: [string, string] })[];
+  items: Record<string, TftNamed>;
+  augments: Record<string, TftNamed>;
+}
+
+export interface TftUnit {
+  id: string;
+  tier: number;
+  items: string[];
+}
+
+export interface TftGame {
+  id: string;
+  at: number;
+  lengthS: number;
+  queue: number;
+  set: number;
+  placement: number;
+  level: number;
+  lastRound: number;
+  round: string;
+  goldLeft: number;
+  damage: number;
+  eliminated: number;
+  augments: string[];
+  traits: { id: string; units: number; style: number }[];
+  units: TftUnit[];
+}
+
+export interface TftPlaceStats {
+  games: number;
+  avg: number;
+  top4: number;
+  win: number;
+}
+
+export interface TftMeta {
+  set: number | null;
+  matches: number;
+  boards: number;
+  updatedAt: number;
+  platform: string;
+  comps: (TftPlaceStats & { traits: string[]; units: { id: string; share: number; items: string[] }[] })[];
+  champions: (TftPlaceStats & {
+    id: string;
+    items: (TftPlaceStats & { id: string })[];
+    builds: (TftPlaceStats & { items: string[] })[];
+  })[];
+  augments: (TftPlaceStats & { id: string })[];
 }
 
 /** a spot on the PUBG map: x / y from 0 to 1 */
@@ -439,6 +528,11 @@ export const api = {
   gameInfo: () => invoke<GameInfo>("game_info"),
   gameIcons: () => invoke<Partial<Record<GameId, string>>>("game_icons"),
   championIcon: (key: string) => invoke<string | null>("champion_icon", { key }),
+  tftStatic: (force = false) => invoke<TftStatic>("tft_static", { force }),
+  verifyTft: (riotId: string, apiKey: string, platform: string) =>
+    invoke<{ recentMatches: number }>("verify_tft", { riotId, apiKey, platform }),
+  tftHistory: (count = 20) => invoke<{ puuid: string; games: TftGame[] }>("tft_history", { count }),
+  tftMeta: (refresh: boolean) => invoke<TftMeta | null>("tft_meta", { refresh }),
   listAudioDevices: () => invoke<{ inputs: AudioDevice[]; outputs: AudioDevice[] }>("list_audio_devices"),
   startAudioMonitor: (audioSettings: AudioSettings) => invoke<void>("start_audio_monitor", { audioSettings }),
   stopAudioMonitor: () => invoke<void>("stop_audio_monitor"),
