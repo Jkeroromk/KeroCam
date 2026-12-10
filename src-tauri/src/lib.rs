@@ -391,50 +391,48 @@ fn refresh_monitor_size(app: &AppHandle, st: &St, ff: &Path) {
     }
 }
 
-/// A screen wider than 4096 (e.g. a 5120×1440 super-ultrawide) is more than
-/// the H.264 hardware encoders take. Switch up front to HEVC / AV1 on the same
-/// graphics card, which keeps the full picture, instead of letting the
-/// recording fail and hop through encoders. With none, the picture is scaled
-/// down to fit (`ffmpeg::capture_plan`).
+/// Before a recording: an encoder KeroCam can't record with (AV1, chosen
+/// automatically by v2.8.0 — its MPEG-TS segments came back without video)
+/// is replaced by H.264 on the same card. A screen wider than 4096 (e.g. a
+/// 5120×1440 super-ultrawide) is more than H.264 hardware encoders take: the
+/// picture is scaled down to fit (`ffmpeg::capture_plan`), and the user is
+/// told once.
 fn fit_encoder_to_screen(app: &AppHandle, st: &St) {
+    let cur = lk(&st.settings).video.encoder.clone();
+    if !cur.is_empty() && !ffmpeg::recordable(&cur) {
+        let next = {
+            let hw = lk(&st.hw_cache);
+            ffmpeg::playable_encoder(&cur, hw.as_ref().map(|h| h.encoders.as_slice()))
+        };
+        let mut s = lk(&st.settings).clone();
+        s.video.encoder = next.clone();
+        if settings::save(&st.config_dir, &s).is_ok() {
+            *lk(&st.settings) = s;
+            let _ = app.emit("settings-changed", ());
+            push_notice(
+                st,
+                i18n::tr(
+                    format!("{cur} 录出来的文件没法合并，已换成 {next} 录制"),
+                    format!("Recordings made with {cur} can't be merged; switched to {next}"),
+                ),
+            );
+        }
+    }
     let v = lk(&st.settings).video.clone();
     let (w, h) = ffmpeg::output_size(&v);
     if w == 0 || h == 0 || ffmpeg::fits(&v.encoder, w, h) {
         return;
     }
-    let next = {
-        let hw = lk(&st.hw_cache);
-        ffmpeg::wider_encoder(&v.encoder, hw.as_ref().map(|h| h.encoders.as_slice()), w, h)
-    };
-    let old = v.encoder.clone();
-    let max = ffmpeg::max_frame_side(&old);
-    match next {
-        Some(n) => {
-            let mut s = lk(&st.settings).clone();
-            s.video.encoder = n.clone();
-            if settings::save(&st.config_dir, &s).is_ok() {
-                *lk(&st.settings) = s;
-                let _ = app.emit("settings-changed", ());
-                push_notice(
-                    st,
-                    i18n::tr(
-                        format!("这块屏幕的画面（{w}×{h}）超过了 {old} 最大能编码的 {max} 像素宽，已换成同一块显卡上的 {n}，按原分辨率录制"),
-                        format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {old} can encode; switched to {n} on the same graphics card to record at full resolution"),
-                    ),
-                );
-            }
-        }
-        None => {
-            let (fw, fh) = ffmpeg::fit_size(&old, w, h);
-            push_notice(
-                st,
-                i18n::tr(
-                    format!("这块屏幕的画面（{w}×{h}）超过了 {old} 最大能编码的 {max} 像素宽，录像会缩小到 {fw}×{fh}。想要原分辨率，可以在「设置 → 画质」里换 HEVC 或 AV1 编码器"),
-                    format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {old} can encode, so recordings are scaled to {fw}×{fh}. For full resolution, pick an HEVC or AV1 encoder in Settings → Quality"),
-                ),
-            );
-        }
-    }
+    let enc = v.encoder;
+    let max = ffmpeg::max_frame_side(&enc);
+    let (fw, fh) = ffmpeg::fit_size(&enc, w, h);
+    push_notice(
+        st,
+        i18n::tr(
+            format!("这块屏幕的画面（{w}×{h}）超过了 {enc} 最大能编码的 {max} 像素宽，录像会缩小到 {fw}×{fh}"),
+            format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {enc} can encode, so recordings are scaled to {fw}×{fh}"),
+        ),
+    );
 }
 
 fn start_session(app: &AppHandle, st: &St, pid: Option<u32>, auto: bool) -> Result<(), String> {

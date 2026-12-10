@@ -1021,7 +1021,11 @@ pub fn build_record(
         let list = write_concat_list(session_dir, &chosen, &format!("concat_{}.txt", id))?;
         let res = remux(ffmpeg_path, session_dir, &list, &video_path, meta);
         let _ = fs::remove_file(&list);
-        res?;
+        if let Err(e) = res {
+            // no half-made match folder left behind (it would never show up)
+            let _ = fs::remove_dir_all(&dir);
+            return Err(e);
+        }
     }
     // stills come from whichever file holds that moment
     let still_src = |h: &Highlight| -> Option<(PathBuf, f64)> {
@@ -1239,6 +1243,31 @@ pub fn process_sessions(
         let Some(mut meta) = SessionMeta::load(&dir) else {
             continue;
         };
+        // recorded in AV1 (v2.8.0): the segments come back without video.
+        // Turn them into H.264 once, then process as usual, also when this
+        // session was given up on after 3 failed merges.
+        let gave_up = meta.finalized && meta.finalize_failures >= 3;
+        if meta.encoder.starts_with("av1")
+            && (!meta.finalized || gave_up)
+            && active_session != Some(meta.id.as_str())
+        {
+            progress(&tr("正在修复用 AV1 录的录像（只需一次，可能要几分钟）", "Repairing a recording made in AV1 (once; may take a few minutes)"));
+            let enc = ffmpeg::playable_encoder(&meta.encoder, None);
+            match recorder::repair_av1_segments(ffmpeg_path, &dir, meta.fps, &enc) {
+                Ok(_) => {
+                    meta.encoder = crate::compress::playable_codec(&enc).to_string();
+                    if gave_up {
+                        meta.finalized = false;
+                        meta.finalize_failures = 0;
+                    }
+                    meta.store(&dir, false);
+                }
+                Err(e) => {
+                    result.messages.push(e);
+                    continue;
+                }
+            }
+        }
         if meta.finalized {
             // finished earlier but the folder could not be removed then
             if meta.finalize_failures < 3 {

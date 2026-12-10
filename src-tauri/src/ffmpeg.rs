@@ -184,13 +184,15 @@ pub struct EncoderInfo {
 pub const SOFTWARE_ENCODER: &str = "libx264";
 
 /// Encoders KeroCam can record with: (id, label, vendor). Software last.
-pub const ENCODERS: [(&str, &str, &str); 7] = [
+///
+/// No AV1: recordings are written as MPEG-TS segments, and ffmpeg can't read
+/// AV1 back out of MPEG-TS (it comes back as an unknown data stream, so the
+/// merge finds no video). See `recorder::repair_av1_segments`.
+pub const ENCODERS: [(&str, &str, &str); 5] = [
     ("h264_nvenc", "H.264 (NVENC)", "nvidia"),
     ("hevc_nvenc", "HEVC / H.265 (NVENC)", "nvidia"),
-    ("av1_nvenc", "AV1 (NVENC)", "nvidia"),
     ("h264_amf", "H.264 (AMD AMF)", "amd"),
     ("hevc_amf", "HEVC (AMD AMF)", "amd"),
-    ("av1_amf", "AV1 (AMD AMF)", "amd"),
     (SOFTWARE_ENCODER, "H.264（CPU 软件编码）", "cpu"),
 ];
 
@@ -224,43 +226,26 @@ pub fn fits(encoder: &str, w: u32, h: u32) -> bool {
 }
 
 fn vendor_of(encoder: &str) -> &'static str {
-    ENCODERS
-        .iter()
-        .find(|(id, _, _)| *id == encoder)
-        .map(|(_, _, v)| *v)
-        .unwrap_or("")
-}
-
-/// For a screen too big for the chosen encoder: AV1 on the same GPU, which
-/// takes the full picture and which the app's player (WebView2) always plays.
-/// HEVC is never picked: without Microsoft's HEVC extension the player shows
-/// a black picture. None: the picture gets scaled down to fit instead (see
-/// `capture_plan`).
-pub fn wider_encoder(
-    current: &str,
-    probed: Option<&[EncoderInfo]>,
-    w: u32,
-    h: u32,
-) -> Option<String> {
-    let vendor = vendor_of(current);
-    if vendor.is_empty() || vendor == "cpu" {
-        return None;
+    if encoder.ends_with("_nvenc") {
+        "nvidia"
+    } else if encoder.ends_with("_amf") {
+        "amd"
+    } else if encoder == SOFTWARE_ENCODER {
+        "cpu"
+    } else {
+        ""
     }
-    ENCODERS
-        .iter()
-        .find(|(id, _, v)| *v == vendor && id.starts_with("av1"))
-        .map(|(id, _, _)| *id)
-        .filter(|id| *id != current && fits(id, w, h))
-        .filter(|id| match probed {
-            Some(p) => p.iter().any(|e| e.id == *id && e.available),
-            None => true,
-        })
-        .map(s)
 }
 
-/// An encoder whose recordings the app's player can show, to leave HEVC:
-/// AV1 on the same GPU, else H.264 on the same GPU, else any working H.264
-/// hardware encoder, else the software one.
+/// Whether KeroCam can record with this encoder (AV1 can't go into the
+/// MPEG-TS segments; see `ENCODERS`).
+pub fn recordable(encoder: &str) -> bool {
+    ENCODERS.iter().any(|(id, _, _)| *id == encoder)
+}
+
+/// An encoder whose recordings the app's player can show, to leave HEVC (or
+/// AV1, which can't be recorded): H.264 on the same GPU, else any working
+/// H.264 hardware encoder, else the software one.
 pub fn playable_encoder(current: &str, probed: Option<&[EncoderInfo]>) -> String {
     let vendor = vendor_of(current);
     let works = |id: &str| match probed {
@@ -275,8 +260,7 @@ pub fn playable_encoder(current: &str, probed: Option<&[EncoderInfo]>) -> String
             .filter(|id| !same_vendor || vendor_of(id) == vendor)
             .find(|id| works(id))
     };
-    pick("av1", true)
-        .or_else(|| pick("h264", true))
+    pick("h264", true)
         .or_else(|| pick("h264", false))
         .unwrap_or(SOFTWARE_ENCODER)
         .to_string()
@@ -490,8 +474,6 @@ pub fn fallback_encoder(
     hw.iter()
         .find(|e| family(&e.id) == codec)
         .or_else(|| hw.iter().find(|e| family(&e.id) == "h264"))
-        // AV1 before HEVC: the app's player can't show HEVC without an extension
-        .or_else(|| hw.iter().find(|e| family(&e.id) == "av1"))
         .or_else(|| hw.first())
         .map(|e| e.id.clone())
         .or_else(|| {
@@ -912,26 +894,20 @@ mod size_tests {
     }
 
     #[test]
-    fn super_ultrawide_switches_to_av1_on_the_same_card() {
-        let p = probed(&["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "libx264"]);
-        assert_eq!(
-            wider_encoder("h264_nvenc", Some(&p), 5120, 1440).as_deref(),
-            Some("av1_nvenc")
-        );
-        // no AV1: never HEVC (black in the player), stays H.264 scaled down
-        let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
-        assert_eq!(wider_encoder("h264_nvenc", Some(&p), 5120, 1440), None);
-        // never hops to the other vendor's chip
-        let p = probed(&["h264_nvenc", "h264_amf", "av1_amf", "libx264"]);
-        assert_eq!(wider_encoder("h264_nvenc", Some(&p), 5120, 1440), None);
+    fn av1_is_never_recorded() {
+        assert!(!recordable("av1_nvenc"));
+        assert!(!recordable("av1_amf"));
+        assert!(recordable("h264_nvenc"));
+        assert!(recordable("libx264"));
     }
 
     #[test]
-    fn leaving_hevc_prefers_av1_then_h264_on_the_same_card() {
-        let p = probed(&["h264_nvenc", "hevc_nvenc", "av1_nvenc", "h264_amf", "libx264"]);
-        assert_eq!(playable_encoder("hevc_nvenc", Some(&p)), "av1_nvenc");
+    fn leaving_hevc_or_av1_goes_to_h264_on_the_same_card() {
         let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
         assert_eq!(playable_encoder("hevc_nvenc", Some(&p)), "h264_nvenc");
+        assert_eq!(playable_encoder("av1_nvenc", Some(&p)), "h264_nvenc");
+        assert_eq!(playable_encoder("av1_nvenc", None), "h264_nvenc");
+        assert_eq!(playable_encoder("av1_amf", None), "h264_amf");
         let p = probed(&["hevc_nvenc", "h264_amf", "libx264"]);
         assert_eq!(playable_encoder("hevc_nvenc", Some(&p)), "h264_amf");
         assert_eq!(playable_encoder("hevc_nvenc", Some(&probed(&[]))), "libx264");
@@ -952,10 +928,6 @@ mod size_tests {
         let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
         let next = fallback_encoder("h264_nvenc", Some(&p), &[], Some((5120, 1440)));
         assert_eq!(next.as_deref(), Some("hevc_nvenc"));
-        // AV1 goes before HEVC when both work
-        let p = probed(&["h264_nvenc", "hevc_nvenc", "av1_nvenc", "libx264"]);
-        let next = fallback_encoder("h264_nvenc", Some(&p), &[], Some((5120, 1440)));
-        assert_eq!(next.as_deref(), Some("av1_nvenc"));
         // a normal screen keeps the old order (same codec first)
         let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
         let next = fallback_encoder("h264_nvenc", Some(&p), &[], Some((2560, 1440)));
