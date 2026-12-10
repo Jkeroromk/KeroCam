@@ -1882,6 +1882,69 @@ async fn ensure_thumbs(st: State<'_, St>, id: String) -> Result<MatchRecord, Str
     .await
 }
 
+/// Encoders that work here, as far as we know: the encoder test's result
+/// when there is one, else a quick synthetic test.
+fn known_encoders(st: &AppState, ff: &Path) -> Vec<ffmpeg::EncoderInfo> {
+    if let Some(h) = lk(&st.hw_cache).as_ref() {
+        return h.encoders.clone();
+    }
+    ffmpeg::probe_encoders(ff, None, false)
+}
+
+/// The player couldn't show a recording's picture (HEVC without Microsoft's
+/// HEVC extension plays black in WebView2): stop recording in HEVC, so new
+/// recordings play. Returns the new encoder, None when nothing changed.
+#[tauri::command]
+async fn avoid_hevc(app: AppHandle, st: State<'_, St>) -> Result<Option<String>, String> {
+    let st = st.inner().clone();
+    blocking(move || {
+        let cur = lk(&st.settings).video.encoder.clone();
+        if !cur.starts_with("hevc") {
+            return Ok(None);
+        }
+        let ff = st.ffmpeg()?;
+        let known = known_encoders(&st, &ff);
+        let next = ffmpeg::playable_encoder(&cur, Some(&known));
+        let mut s = lk(&st.settings).clone();
+        s.video.encoder = next.clone();
+        settings::save(&st.config_dir, &s)?;
+        *lk(&st.settings) = s;
+        let _ = app.emit("settings-changed", ());
+        push_notice(
+            &st,
+            i18n::tr(
+                format!("这台电脑的播放器放不了 {cur}（HEVC）录的画面，以后改用 {next} 录制"),
+                format!("This PC's player can't show {cur} (HEVC) recordings; new recordings use {next}"),
+            ),
+        );
+        emit_status(&app, &st);
+        Ok(Some(next))
+    })
+    .await
+}
+
+/// Re-encode a recording the player can't show (HEVC) into AV1 or H.264.
+#[tauri::command]
+async fn make_playable(st: State<'_, St>, id: String) -> Result<MatchRecord, String> {
+    let st = st.inner().clone();
+    blocking(move || {
+        let lib = st.lib()?;
+        let ff = st.ffmpeg()?;
+        let rec = lib.get(&id).ok_or_else(no_record)?;
+        let known = known_encoders(&st, &ff);
+        let enc = ffmpeg::playable_encoder(&rec.encoder, Some(&known));
+        for f in compress::files_of(&rec) {
+            compress::convert_file(&ff, &f, &enc)?;
+        }
+        let mut now = lib.get(&id).ok_or_else(no_record)?;
+        now.encoder = compress::playable_codec(&enc).to_string();
+        now.size_bytes = library::folder_size(Path::new(&now.dir));
+        lib.save(&now)?;
+        Ok(now)
+    })
+    .await
+}
+
 #[tauri::command]
 fn set_favorite(st: State<'_, St>, id: String, favorite: bool) -> Result<(), String> {
     let lib = st.lib()?;
@@ -2657,6 +2720,8 @@ pub fn run() {
             delete_matches,
             compress_info,
             compress_now,
+            avoid_hevc,
+            make_playable,
             match_route,
             export_clip,
             export_montage,

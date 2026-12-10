@@ -83,6 +83,59 @@ pub enum FileResult {
 /// Re-encode one file. `stop` is asked twice a second; when it says so the
 /// encode is abandoned and the original stays.
 pub fn compress_file(ff: &Path, file: &Path, enc: &str, stop: &dyn Fn() -> bool) -> Result<FileResult, String> {
+    reencode(ff, file, encoder_args(enc), Some(KEEP_IF_BELOW), stop)
+}
+
+/// Video arguments that turn a recording the app's player can't show (HEVC
+/// without Microsoft's extension) into one it can: AV1 when the GPU has it,
+/// else H.264, scaled down to 4096 wide when the picture is wider than H.264
+/// hardware takes.
+pub fn playable_args(enc: &str) -> Vec<String> {
+    if enc == "av1_nvenc" {
+        return encoder_args(enc);
+    }
+    let mut a: Vec<String> = Vec::new();
+    if enc != ffmpeg::SOFTWARE_ENCODER {
+        let max = ffmpeg::max_frame_side(enc);
+        a.extend([
+            "-vf".to_string(),
+            format!("scale=w='min(iw,{max})':h='min(ih,{max})':force_original_aspect_ratio=decrease:force_divisible_by=2"),
+        ]);
+    }
+    a.extend(ffmpeg::export_encoder_args(enc));
+    a.extend(["-pix_fmt".to_string(), "yuv420p".to_string()]);
+    a
+}
+
+/// The encoder `playable_args` really uses for `enc`.
+pub fn playable_codec(enc: &str) -> &'static str {
+    if enc == "av1_nvenc" {
+        "av1_nvenc"
+    } else if enc.ends_with("_nvenc") {
+        "h264_nvenc"
+    } else if enc.ends_with("_amf") {
+        "h264_amf"
+    } else {
+        ffmpeg::SOFTWARE_ENCODER
+    }
+}
+
+/// Re-encode one file so the app's player can show it. Always kept (unlike
+/// compression), and it may take a few minutes for a whole match.
+pub fn convert_file(ff: &Path, file: &Path, enc: &str) -> Result<(), String> {
+    reencode(ff, file, playable_args(enc), None, &|| false).map(|_| ())
+}
+
+/// Re-encode a file's video with `video_args` (audio copied as it is) and
+/// replace the file when the result is whole. With `keep_if_below`, the new
+/// file is only kept when it's at most that share of the old one.
+fn reencode(
+    ff: &Path,
+    file: &Path,
+    video_args: Vec<String>,
+    keep_if_below: Option<f64>,
+    stop: &dyn Fn() -> bool,
+) -> Result<FileResult, String> {
     let before = stamp(file).ok_or_else(|| tr("找不到录像文件", "Recording file not found"))?;
     let dur = ffmpeg::probe_duration(ff, file);
     let tmp = file.with_extension("av1.tmp.mp4");
@@ -91,7 +144,7 @@ pub fn compress_file(ff: &Path, file: &Path, enc: &str, stop: &dyn Fn() -> bool)
     args.push(file.to_string_lossy().to_string());
     // every stream as it is (all audio tracks, their names), only the video re-encoded
     args.extend(["-map", "0", "-map_metadata", "0"].iter().map(|s| s.to_string()));
-    args.extend(encoder_args(enc));
+    args.extend(video_args);
     args.extend(["-g", "240", "-c:a", "copy", "-movflags", "+faststart"].iter().map(|s| s.to_string()));
     args.push(tmp.to_string_lossy().to_string());
 
@@ -146,7 +199,7 @@ pub fn compress_file(ff: &Path, file: &Path, enc: &str, stop: &dyn Fn() -> bool)
         let _ = fs::remove_file(&tmp);
         return Err(tr("压缩后的文件不完整，原文件保留", "The compressed file was incomplete; kept the original"));
     }
-    if (new_len as f64) > old_len as f64 * KEEP_IF_BELOW {
+    if keep_if_below.is_some_and(|k| (new_len as f64) > old_len as f64 * k) {
         let _ = fs::remove_file(&tmp);
         return Ok(FileResult::Kept);
     }

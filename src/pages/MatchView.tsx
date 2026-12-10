@@ -110,6 +110,12 @@ export default function MatchView(props: { id: string; back: () => void; libVers
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [showEvents, setShowEvents] = useState(false);
   const [showBoard, setShowBoard] = useState(true);
+  // the player plays the sound but shows no picture (HEVC without Microsoft's extension)
+  const [noPicture, setNoPicture] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertErr, setConvertErr] = useState<string | null>(null);
+  // bumped after a conversion so the player loads the new file
+  const [fileVer, setFileVer] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
   const stopAt = useRef<number | null>(null);
   const pendingSeek = useRef<{ local: number; play: boolean } | null>(null);
@@ -152,10 +158,39 @@ export default function MatchView(props: { id: string; back: () => void; libVers
 
   const src = useMemo(() => {
     if (!m) return null;
-    if (m.video) return fileUrl(joinPath(m.dir, m.video));
-    if (activeH?.file) return fileUrl(joinPath(m.dir, activeH.file));
+    const v = fileVer ? `?v=${fileVer}` : "";
+    if (m.video) return fileUrl(joinPath(m.dir, m.video)) + v;
+    if (activeH?.file) return fileUrl(joinPath(m.dir, activeH.file)) + v;
     return null;
-  }, [m, activeH]);
+  }, [m, activeH, fileVer]);
+
+  useEffect(() => setNoPicture(false), [src]);
+
+  const markNoPicture = () => {
+    if (noPicture) return;
+    setNoPicture(true);
+    // new recordings stop using HEVC (does nothing for other encoders)
+    api.avoidHevc().catch(() => {});
+  };
+  const checkPicture = (v: HTMLVideoElement) => {
+    if (v.readyState >= 2 && v.videoWidth === 0) markNoPicture();
+  };
+
+  const convert = async () => {
+    if (!m) return;
+    setConverting(true);
+    setConvertErr(null);
+    try {
+      const r = await api.makePlayable(m.id);
+      setM(r);
+      setFileVer((n) => n + 1);
+      setNoPicture(false);
+    } catch (e) {
+      setConvertErr(errText(e));
+    } finally {
+      setConverting(false);
+    }
+  };
 
   const clipBase = (h: Highlight) => h.fileStart ?? h.start;
   const base = clipsOnly && activeH ? clipBase(activeH) : 0;
@@ -359,11 +394,38 @@ export default function MatchView(props: { id: string; back: () => void; libVers
       <div className="match-grid">
         <div className="player">
           <div className="player-frame">
-            {src ? (
+            {src && (noPicture || converting) ? (
+              <div className="player-empty">
+                {converting ? (
+                  <div className="player-convert">
+                    <Spinner />
+                    <span>{t("正在转换成能播放的格式，整局录像可能要几分钟……", "Converting to a format the player can show; a whole match can take a few minutes…")}</span>
+                  </div>
+                ) : (
+                  <div className="player-convert">
+                    <span>
+                      {t(
+                        `这段录像是 ${m.encoder || "HEVC"} 编码的，这台电脑的播放器只能放出声音、放不出画面（HEVC 需要微软的「HEVC 视频扩展」）。新的录像已经改用能播放的编码器。`,
+                        `This recording is ${m.encoder || "HEVC"}; this PC's player can play its sound but not its picture (HEVC needs Microsoft's "HEVC Video Extensions"). New recordings now use an encoder that plays.`,
+                      )}
+                    </span>
+                    <Button small onClick={convert}>
+                      {t("转换成能播放的格式", "Convert so it plays")}
+                    </Button>
+                    {convertErr && <span className="player-convert-err">{convertErr}</span>}
+                  </div>
+                )}
+              </div>
+            ) : src ? (
               <video
                 ref={video}
                 src={src}
                 controls
+                onError={(e) => {
+                  // MEDIA_ERR_SRC_NOT_SUPPORTED: the codec, not a missing file
+                  if (e.currentTarget.error?.code === 4) markNoPicture();
+                }}
+                onLoadedData={(e) => checkPicture(e.currentTarget)}
                 onLoadedMetadata={() => {
                   const p = pendingSeek.current;
                   if (p && video.current) {
@@ -373,6 +435,7 @@ export default function MatchView(props: { id: string; back: () => void; libVers
                   }
                 }}
                 onTimeUpdate={(e) => {
+                  checkPicture(e.currentTarget);
                   const g = base + e.currentTarget.currentTime;
                   setPos(g);
                   if (stopAt.current != null && g >= stopAt.current) {
