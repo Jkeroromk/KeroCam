@@ -203,6 +203,104 @@ fn encoder_label(id: &str, label: &str) -> String {
     }
 }
 
+/// Largest frame side (width or height) an encoder takes. The H.264 hardware
+/// encoders (NVENC, AMF) stop at 4096, so a 5120×1440 super-ultrawide screen
+/// is too wide for them; HEVC and AV1 go to 8192. The software encoder is
+/// capped to 720p anyway (see `effective_video`).
+pub fn max_frame_side(encoder: &str) -> u32 {
+    if encoder == SOFTWARE_ENCODER {
+        8192
+    } else if encoder.starts_with("h264") {
+        4096
+    } else {
+        8192
+    }
+}
+
+/// Whether an encoder can take frames of this size.
+pub fn fits(encoder: &str, w: u32, h: u32) -> bool {
+    let max = max_frame_side(encoder);
+    w <= max && h <= max
+}
+
+fn vendor_of(encoder: &str) -> &'static str {
+    ENCODERS
+        .iter()
+        .find(|(id, _, _)| *id == encoder)
+        .map(|(_, _, v)| *v)
+        .unwrap_or("")
+}
+
+/// For a screen too big for the chosen encoder: an encoder on the same GPU
+/// that takes the full picture (HEVC first, then AV1), one that worked in the
+/// probe if there was one. None: no such encoder, the picture gets scaled
+/// down to fit instead (see `capture_plan`).
+pub fn wider_encoder(
+    current: &str,
+    probed: Option<&[EncoderInfo]>,
+    w: u32,
+    h: u32,
+) -> Option<String> {
+    let vendor = vendor_of(current);
+    if vendor.is_empty() || vendor == "cpu" {
+        return None;
+    }
+    ["hevc", "av1"]
+        .iter()
+        .filter_map(|codec| {
+            ENCODERS
+                .iter()
+                .find(|(id, _, v)| *v == vendor && id.starts_with(codec))
+                .map(|(id, _, _)| *id)
+        })
+        .filter(|id| *id != current && fits(id, w, h))
+        .find(|id| match probed {
+            Some(p) => p.iter().any(|e| e.id == *id && e.available),
+            None => true,
+        })
+        .map(s)
+}
+
+/// Output size of the recording before any encoder limit (0×0 = unknown:
+/// no screen picked).
+pub fn output_size(v: &VideoSettings) -> (u32, u32) {
+    let v = &effective_video(v);
+    let (sw, sh) = (v.monitor_width, v.monitor_height);
+    if sw == 0 || sh == 0 {
+        return (0, 0);
+    }
+    let cw = crop_width(v, sw, sh);
+    let th = if v.height == 0 || v.height >= sh {
+        sh
+    } else {
+        v.height
+    };
+    let tw = even(((cw as f64) * (th as f64) / (sh as f64)).round() as u32);
+    (tw, even(th))
+}
+
+/// Shrink a size (keeping its shape) until the encoder takes it.
+pub fn fit_size(encoder: &str, w: u32, h: u32) -> (u32, u32) {
+    if fits(encoder, w, h) {
+        return (w, h);
+    }
+    let max = max_frame_side(encoder) as f64;
+    let k = (max / w as f64).min(max / h as f64);
+    (
+        even((w as f64 * k).floor() as u32),
+        even((h as f64 * k).floor() as u32),
+    )
+}
+
+/// Width of the captured area: the full screen, or its 16:9 center.
+fn crop_width(v: &VideoSettings, sw: u32, sh: u32) -> u32 {
+    if v.aspect == "16:9" && (sw as u64) * 9 > (sh as u64) * 16 {
+        even(sh * 16 / 9)
+    } else {
+        sw
+    }
+}
+
 /// Pixel format an encoder wants when frames come from the CPU.
 fn cpu_pix_fmt(encoder: &str) -> &'static str {
     if encoder == SOFTWARE_ENCODER {
@@ -328,10 +426,14 @@ pub fn encoder_failed(log: &str) -> bool {
 /// Another encoder to try: one that worked in the probe (or, without a probe,
 /// any we haven't tried yet), same codec first so the parts of one session
 /// stay compatible.
+///
+/// `size` is the recording's frame size: encoders that can't take it are
+/// skipped (H.264 hardware on a 5120-wide screen).
 pub fn fallback_encoder(
     failed: &str,
     probed: Option<&[EncoderInfo]>,
     tried: &[String],
+    size: Option<(u32, u32)>,
 ) -> Option<String> {
     let family = |id: &str| -> String {
         if id == SOFTWARE_ENCODER {
@@ -357,6 +459,10 @@ pub fn fallback_encoder(
     let ok: Vec<&EncoderInfo> = all
         .iter()
         .filter(|e| e.available && e.id != failed && !tried.contains(&e.id))
+        .filter(|e| match size {
+            Some((w, h)) if w > 0 && h > 0 => fits(&e.id, w, h),
+            _ => true,
+        })
         .collect();
     // hardware first, same codec first; software H.264 is the last resort
     let hw: Vec<&&EncoderInfo> = ok.iter().filter(|e| e.id != SOFTWARE_ENCODER).collect();
@@ -548,9 +654,8 @@ pub fn capture_plan(v: &VideoSettings, has_scale_d3d11: bool, cpu_feed: bool) ->
         };
     }
     // optional 16:9 center crop, done by ddagrab itself (no copy)
-    let mut cw = sw;
-    if v.aspect == "16:9" && (sw as u64) * 9 > (sh as u64) * 16 {
-        cw = even(sh * 16 / 9);
+    let cw = crop_width(v, sw, sh);
+    if cw != sw {
         let ox = (sw - cw) / 2;
         f.push_str(&format!(
             ":video_size={}x{}:offset_x={}:offset_y=0",
@@ -564,6 +669,9 @@ pub fn capture_plan(v: &VideoSettings, has_scale_d3d11: bool, cpu_feed: bool) ->
     };
     let tw = even(((cw as f64) * (th as f64) / (sh as f64)).round() as u32);
     let th = even(th);
+    // too big for the encoder (H.264 hardware stops at 4096 wide): scale the
+    // picture down to fit instead of letting the encoder refuse every frame
+    let (tw, th) = fit_size(&v.encoder, tw, th);
     if cpu_feed {
         f.push_str(",hwdownload,format=bgra");
         if th != sh || tw != cw {
@@ -740,4 +848,75 @@ pub fn gpu_name() -> String {
         }
     }
     crate::i18n::tr("未知显卡", "Unknown GPU")
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+
+    fn wide(encoder: &str) -> VideoSettings {
+        VideoSettings {
+            monitor_width: 5120,
+            monitor_height: 1440,
+            height: 0,
+            fps: 60,
+            encoder: encoder.into(),
+            aspect: "native".into(),
+            ..Default::default()
+        }
+    }
+
+    fn probed(ids: &[&str]) -> Vec<EncoderInfo> {
+        ENCODERS
+            .iter()
+            .map(|(id, label, vendor)| EncoderInfo {
+                id: s(id),
+                label: s(label),
+                vendor: s(vendor),
+                available: ids.contains(id),
+                cpu_feed: false,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn h264_hardware_stops_at_4096() {
+        assert!(!fits("h264_nvenc", 5120, 1440));
+        assert!(!fits("h264_amf", 5120, 1440));
+        assert!(fits("hevc_nvenc", 5120, 1440));
+        assert!(fits("av1_nvenc", 5120, 1440));
+        assert!(fits("h264_nvenc", 3840, 2160));
+    }
+
+    #[test]
+    fn super_ultrawide_switches_to_hevc_on_the_same_card() {
+        let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
+        assert_eq!(
+            wider_encoder("h264_nvenc", Some(&p), 5120, 1440).as_deref(),
+            Some("hevc_nvenc")
+        );
+        // never hops to the other vendor's chip
+        let p = probed(&["h264_nvenc", "h264_amf", "hevc_amf", "libx264"]);
+        assert_eq!(wider_encoder("h264_nvenc", Some(&p), 5120, 1440), None);
+    }
+
+    #[test]
+    fn too_wide_picture_is_scaled_to_fit() {
+        let plan = capture_plan(&wide("h264_nvenc"), true, false);
+        assert_eq!((plan.out_width, plan.out_height), (4096, 1152));
+        assert!(plan.filter.contains("scale_d3d11=width=4096:height=1152"));
+        let plan = capture_plan(&wide("hevc_nvenc"), true, false);
+        assert_eq!((plan.out_width, plan.out_height), (5120, 1440));
+        assert_eq!(output_size(&wide("h264_nvenc")), (5120, 1440));
+    }
+
+    #[test]
+    fn fallback_skips_encoders_too_small_for_the_screen() {
+        let p = probed(&["h264_nvenc", "hevc_nvenc", "h264_amf", "libx264"]);
+        let next = fallback_encoder("h264_nvenc", Some(&p), &[], Some((5120, 1440)));
+        assert_eq!(next.as_deref(), Some("hevc_nvenc"));
+        // a normal screen keeps the old order (same codec first)
+        let next = fallback_encoder("h264_nvenc", Some(&p), &[], Some((2560, 1440)));
+        assert_eq!(next.as_deref(), Some("h264_amf"));
+    }
 }

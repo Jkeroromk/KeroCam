@@ -391,12 +391,59 @@ fn refresh_monitor_size(app: &AppHandle, st: &St, ff: &Path) {
     }
 }
 
+/// A screen wider than 4096 (e.g. a 5120×1440 super-ultrawide) is more than
+/// the H.264 hardware encoders take. Switch up front to HEVC / AV1 on the same
+/// graphics card, which keeps the full picture, instead of letting the
+/// recording fail and hop through encoders. With none, the picture is scaled
+/// down to fit (`ffmpeg::capture_plan`).
+fn fit_encoder_to_screen(app: &AppHandle, st: &St) {
+    let v = lk(&st.settings).video.clone();
+    let (w, h) = ffmpeg::output_size(&v);
+    if w == 0 || h == 0 || ffmpeg::fits(&v.encoder, w, h) {
+        return;
+    }
+    let next = {
+        let hw = lk(&st.hw_cache);
+        ffmpeg::wider_encoder(&v.encoder, hw.as_ref().map(|h| h.encoders.as_slice()), w, h)
+    };
+    let old = v.encoder.clone();
+    let max = ffmpeg::max_frame_side(&old);
+    match next {
+        Some(n) => {
+            let mut s = lk(&st.settings).clone();
+            s.video.encoder = n.clone();
+            if settings::save(&st.config_dir, &s).is_ok() {
+                *lk(&st.settings) = s;
+                let _ = app.emit("settings-changed", ());
+                push_notice(
+                    st,
+                    i18n::tr(
+                        format!("这块屏幕的画面（{w}×{h}）超过了 {old} 最大能编码的 {max} 像素宽，已换成同一块显卡上的 {n}，按原分辨率录制"),
+                        format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {old} can encode; switched to {n} on the same graphics card to record at full resolution"),
+                    ),
+                );
+            }
+        }
+        None => {
+            let (fw, fh) = ffmpeg::fit_size(&old, w, h);
+            push_notice(
+                st,
+                i18n::tr(
+                    format!("这块屏幕的画面（{w}×{h}）超过了 {old} 最大能编码的 {max} 像素宽，录像会缩小到 {fw}×{fh}。想要原分辨率，可以在「设置 → 画质」里换 HEVC 或 AV1 编码器"),
+                    format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {old} can encode, so recordings are scaled to {fw}×{fh}. For full resolution, pick an HEVC or AV1 encoder in Settings → Quality"),
+                ),
+            );
+        }
+    }
+}
+
 fn start_session(app: &AppHandle, st: &St, pid: Option<u32>, auto: bool) -> Result<(), String> {
     if lk(&st.recording).is_some() {
         return Ok(());
     }
     let ff = st.ffmpeg()?;
     refresh_monitor_size(app, st, &ff);
+    fit_encoder_to_screen(app, st);
     let mut slot = lk(&st.recording);
     if slot.is_some() {
         return Ok(());
@@ -627,6 +674,7 @@ fn spawn_status_loop(app: AppHandle, st: St) {
                                 } else if enc_failed {
                                     let failed = r.encoder().to_string();
                                     tried_encoders.push(failed.clone());
+                                    let size = ffmpeg::output_size(&lk(&st.settings).video);
                                     let next = {
                                         let mut hw = lk(&st.hw_cache);
                                         if let Some(h) = hw.as_mut() {
@@ -640,6 +688,7 @@ fn spawn_status_loop(app: AppHandle, st: St) {
                                             &failed,
                                             hw.as_ref().map(|h| h.encoders.as_slice()),
                                             &tried_encoders,
+                                            Some(size),
                                         )
                                     };
                                     let next_cpu = next
