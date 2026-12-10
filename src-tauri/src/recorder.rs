@@ -787,6 +787,93 @@ fn launch(
     })
 }
 
+/// A segment whose video ffmpeg can't read back: AV1 in MPEG-TS shows up as
+/// an unknown data stream ("Data: bin_data") and no video stream.
+pub fn segment_lacks_video(ffmpeg_path: &Path, file: &Path) -> bool {
+    let args = vec![
+        "-hide_banner".to_string(),
+        "-i".to_string(),
+        file.to_string_lossy().to_string(),
+    ];
+    match ffmpeg::run(ffmpeg_path, &args, ffmpeg::IDLE_PRIORITY_CLASS) {
+        Ok(o) => {
+            let info = String::from_utf8_lossy(&o.stderr);
+            info.contains("Data: bin_data") && !info.contains("Video:")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Turn the AV1 segments of a session (recorded by v2.8.0) back into normal
+/// H.264 ones. The AV1 frames are still in the file as a raw data stream:
+/// copy them out, read them as a plain AV1 stream at the recording's frame
+/// rate and re-encode with `enc` (scaled down to fit H.264 hardware), audio
+/// copied as it is. Returns how many segments were repaired.
+pub fn repair_av1_segments(ffmpeg_path: &Path, dir: &Path, fps: u32, enc: &str) -> Result<usize, String> {
+    let fps = if fps == 0 { 60 } else { fps };
+    let mut files: Vec<PathBuf> = fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    let n = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    n.contains("seg_") && n.ends_with(".ts")
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let s = |v: &str| v.to_string();
+    let mut repaired = 0;
+    for f in files {
+        if !segment_lacks_video(ffmpeg_path, &f) {
+            continue;
+        }
+        // not named *.ts while being made: the segment scan would pick it up
+        let raw = f.with_extension("av1raw");
+        let fixed = f.with_extension("fixtmp");
+        let run_ok = |args: Vec<String>| -> Result<(), String> {
+            let o = ffmpeg::run(ffmpeg_path, &args, ffmpeg::IDLE_PRIORITY_CLASS)?;
+            if o.status.success() {
+                Ok(())
+            } else {
+                Err(ffmpeg::tail(&String::from_utf8_lossy(&o.stderr), 4))
+            }
+        };
+        let file = f.to_string_lossy().to_string();
+        let res = run_ok(vec![
+            s("-hide_banner"), s("-loglevel"), s("error"), s("-y"),
+            s("-i"), file.clone(),
+            s("-map"), s("0:d:0"), s("-c"), s("copy"), s("-f"), s("data"),
+            raw.to_string_lossy().to_string(),
+        ])
+        .and_then(|_| {
+            let mut a = vec![
+                s("-hide_banner"), s("-loglevel"), s("error"), s("-y"),
+                s("-f"), s("obu"), s("-framerate"), fps.to_string(),
+                s("-i"), raw.to_string_lossy().to_string(),
+                s("-i"), file.clone(),
+                s("-map"), s("0:v:0"), s("-map"), s("1:a?"),
+            ];
+            a.extend(crate::compress::playable_args(enc));
+            a.extend([s("-c:a"), s("copy"), s("-f"), s("mpegts"), fixed.to_string_lossy().to_string()]);
+            run_ok(a)
+        })
+        .and_then(|_| fs::rename(&fixed, &f).map_err(|e| e.to_string()));
+        let _ = fs::remove_file(&raw);
+        let _ = fs::remove_file(&fixed);
+        if let Err(e) = res {
+            let name = f.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            return Err(crate::i18n::tr(
+                format!("修复 AV1 录像失败（{name}）：{e}"),
+                format!("Couldn't repair the AV1 recording ({name}): {e}"),
+            ));
+        }
+        repaired += 1;
+    }
+    Ok(repaired)
+}
+
 /// Bytes written so far (the segment muxer does not report total_size).
 pub fn written_bytes(dir: &Path) -> u64 {
     fs::read_dir(dir)
