@@ -575,6 +575,10 @@ export const api = {
   storageInfo: () => invoke<StorageInfo>("storage_info"),
   compressInfo: () => invoke<CompressInfo>("compress_info"),
   compressNow: () => invoke<void>("compress_now"),
+  /** the player showed no picture: stop recording in HEVC (returns the new encoder, null if unchanged) */
+  avoidHevc: () => invoke<string | null>("avoid_hevc"),
+  /** re-encode a recording the player can't show into AV1 / H.264 */
+  makePlayable: (id: string) => invoke<MatchRecord>("make_playable", { id }),
   matchRoute: (id: string) => invoke<RouteView>("match_route", { id }),
   mapHd: (map: string) => invoke<string>("map_hd", { map }),
   checkFfmpeg: (path: string | null) => invoke<FfmpegInfo | null>("check_ffmpeg", { path }),
