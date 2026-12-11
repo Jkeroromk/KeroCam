@@ -270,10 +270,10 @@ pub fn playable_encoder(current: &str, probed: Option<&[EncoderInfo]>) -> String
 /// no screen picked).
 pub fn output_size(v: &VideoSettings) -> (u32, u32) {
     let v = &effective_video(v);
-    let (sw, sh) = (v.monitor_width, v.monitor_height);
-    if sw == 0 || sh == 0 {
+    if v.monitor_width == 0 || v.monitor_height == 0 {
         return (0, 0);
     }
+    let (_, _, sw, sh) = source_area(v);
     let cw = crop_width(v, sw, sh);
     let th = if v.height == 0 || v.height >= sh {
         sh
@@ -282,6 +282,18 @@ pub fn output_size(v: &VideoSettings) -> (u32, u32) {
     };
     let tw = even(((cw as f64) * (th as f64) / (sh as f64)).round() as u32);
     (tw, even(th))
+}
+
+/// The screen area recorded (x, y, w, h): the game window when it's known and
+/// fits on the monitor, else the whole monitor.
+fn source_area(v: &VideoSettings) -> (u32, u32, u32, u32) {
+    let (mw, mh) = (v.monitor_width, v.monitor_height);
+    if let Some((x, y, w, h)) = v.window {
+        if w > 0 && h > 0 && x + w <= mw && y + h <= mh {
+            return (x, y, w, h);
+        }
+    }
+    (0, 0, mw, mh)
 }
 
 /// Shrink a size (keeping its shape) until the encoder takes it.
@@ -645,8 +657,7 @@ pub fn capture_plan(v: &VideoSettings, has_scale_d3d11: bool, cpu_feed: bool) ->
         v.monitor_index, fps
     );
     let pix = cpu_pix_fmt(&v.encoder);
-    let (sw, sh) = (v.monitor_width, v.monitor_height);
-    if sw == 0 || sh == 0 {
+    if v.monitor_width == 0 || v.monitor_height == 0 {
         if cpu_feed {
             f.push_str(&format!(",hwdownload,format=bgra,format={pix}"));
         } else if has_scale_d3d11 {
@@ -658,13 +669,15 @@ pub fn capture_plan(v: &VideoSettings, has_scale_d3d11: bool, cpu_feed: bool) ->
             out_height: 0,
         };
     }
-    // optional 16:9 center crop, done by ddagrab itself (no copy)
+    // only the game window (when it doesn't fill the screen) and the optional
+    // 16:9 center crop of it, both cut out by ddagrab itself (no copy)
+    let (ax, ay, sw, sh) = source_area(v);
     let cw = crop_width(v, sw, sh);
-    if cw != sw {
-        let ox = (sw - cw) / 2;
+    if (ax, ay, cw, sh) != (0, 0, v.monitor_width, v.monitor_height) {
+        let ox = ax + (sw - cw) / 2;
         f.push_str(&format!(
-            ":video_size={}x{}:offset_x={}:offset_y=0",
-            cw, sh, ox
+            ":video_size={}x{}:offset_x={}:offset_y={}",
+            cw, sh, ox, ay
         ));
     }
     let th = if v.height == 0 || v.height >= sh {
@@ -677,6 +690,11 @@ pub fn capture_plan(v: &VideoSettings, has_scale_d3d11: bool, cpu_feed: bool) ->
     // too big for the encoder (H.264 hardware stops at 4096 wide): scale the
     // picture down to fit instead of letting the encoder refuse every frame
     let (tw, th) = fit_size(&v.encoder, tw, th);
+    // a later part of the session keeps the size the session started with
+    let (tw, th) = match v.out_size {
+        Some((w, h)) if w > 0 && h > 0 => (w, h),
+        _ => (tw, th),
+    };
     if cpu_feed {
         f.push_str(",hwdownload,format=bgra");
         if th != sh || tw != cw {
@@ -921,6 +939,39 @@ mod size_tests {
         let plan = capture_plan(&wide("hevc_nvenc"), true, false);
         assert_eq!((plan.out_width, plan.out_height), (5120, 1440));
         assert_eq!(output_size(&wide("h264_nvenc")), (5120, 1440));
+    }
+
+    #[test]
+    fn game_window_is_recorded_at_its_own_size() {
+        // 3440×1440 borderless window centred on the 5120×1440 desktop
+        let mut v = wide("h264_nvenc");
+        v.window = Some((840, 0, 3440, 1440));
+        let plan = capture_plan(&v, true, false);
+        assert_eq!((plan.out_width, plan.out_height), (3440, 1440));
+        assert!(plan.filter.contains(":video_size=3440x1440:offset_x=840:offset_y=0"));
+        assert_eq!(output_size(&v), (3440, 1440));
+        // 16:9 inside the window
+        v.aspect = "16:9".into();
+        let plan = capture_plan(&v, true, false);
+        assert!(plan.filter.contains(":video_size=2560x1440:offset_x=1280:offset_y=0"));
+        // a window that doesn't fit the monitor is ignored
+        let mut v = wide("h264_nvenc");
+        v.window = Some((4000, 0, 3440, 1440));
+        assert_eq!(output_size(&v), (5120, 1440));
+        // a window filling the screen needs no crop
+        let mut v = wide("hevc_nvenc");
+        v.window = Some((0, 0, 5120, 1440));
+        assert!(!capture_plan(&v, true, false).filter.contains("video_size"));
+    }
+
+    #[test]
+    fn later_parts_keep_the_session_size() {
+        let mut v = wide("h264_nvenc");
+        v.window = Some((0, 0, 2560, 1440));
+        v.out_size = Some((3440, 1440));
+        let plan = capture_plan(&v, true, false);
+        assert_eq!((plan.out_width, plan.out_height), (3440, 1440));
+        assert!(plan.filter.contains("scale_d3d11=width=3440:height=1440"));
     }
 
     #[test]

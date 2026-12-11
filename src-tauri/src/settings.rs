@@ -20,6 +20,14 @@ pub struct VideoSettings {
     pub encoder: String,
     /// "native" keeps the full ultrawide frame, "16:9" crops the center
     pub aspect: String,
+    /// for one recording only, never saved: the game window's area on the
+    /// screen (x, y, w, h), so only the game is recorded
+    #[serde(skip)]
+    pub window: Option<(u32, u32, u32, u32)>,
+    /// for one recording only: keep this output size (a later part of the
+    /// session after the game window moved or changed size)
+    #[serde(skip)]
+    pub out_size: Option<(u32, u32)>,
 }
 
 impl Default for VideoSettings {
@@ -34,6 +42,8 @@ impl Default for VideoSettings {
             bitrate_mbps: 20,
             encoder: "h264_nvenc".into(),
             aspect: "native".into(),
+            window: None,
+            out_size: None,
         }
     }
 }
