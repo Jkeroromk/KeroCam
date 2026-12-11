@@ -17,6 +17,7 @@ mod route;
 mod settings;
 mod sound;
 mod tft;
+mod window;
 
 use library::{ExportOptions, Lib, MatchRecord};
 use recorder::{in_spans, now_ms, LiveStats, Recording, StartOptions};
@@ -422,19 +423,23 @@ fn fit_encoder_to_screen(app: &AppHandle, st: &St) {
             );
         }
     }
-    let v = lk(&st.settings).video.clone();
-    let (w, h) = ffmpeg::output_size(&v);
+}
+
+/// Tell the user once when this recording's picture is wider than the
+/// encoder takes and gets scaled down.
+fn notice_downscale(st: &AppState, v: &settings::VideoSettings) {
+    let (w, h) = ffmpeg::output_size(v);
     if w == 0 || h == 0 || ffmpeg::fits(&v.encoder, w, h) {
         return;
     }
-    let enc = v.encoder;
-    let max = ffmpeg::max_frame_side(&enc);
-    let (fw, fh) = ffmpeg::fit_size(&enc, w, h);
+    let enc = &v.encoder;
+    let max = ffmpeg::max_frame_side(enc);
+    let (fw, fh) = ffmpeg::fit_size(enc, w, h);
     push_notice(
         st,
         i18n::tr(
-            format!("这块屏幕的画面（{w}×{h}）超过了 {enc} 最大能编码的 {max} 像素宽，录像会缩小到 {fw}×{fh}"),
-            format!("This screen's picture ({w}×{h}) is wider than the {max} pixels {enc} can encode, so recordings are scaled to {fw}×{fh}"),
+            format!("录制的画面（{w}×{h}）超过了 {enc} 最大能编码的 {max} 像素宽，录像会缩小到 {fw}×{fh}"),
+            format!("The recorded picture ({w}×{h}) is wider than the {max} pixels {enc} can encode, so recordings are scaled to {fw}×{fh}"),
         ),
     );
 }
@@ -450,7 +455,13 @@ fn start_session(app: &AppHandle, st: &St, pid: Option<u32>, auto: bool) -> Resu
     if slot.is_some() {
         return Ok(());
     }
-    let settings = lk(&st.settings).clone();
+    let mut settings = lk(&st.settings).clone();
+    // only the game's window when it doesn't fill the screen (a 3440×1440
+    // game on a 5120×1440 desktop is recorded at 3440×1440)
+    if let Some(p) = pid {
+        recorder::apply_game_window(&mut settings.video, p);
+    }
+    notice_downscale(st, &settings.video);
     let lib = st.lib()?;
     let id = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let gpu_scale = st.gpu_scale(&ff, settings.video.monitor_index);
@@ -899,8 +910,15 @@ fn spawn_game_watcher(app: AppHandle, st: St) {
                     }
                 }
                 if onboarded && auto && !st.perf_running.load(Ordering::Relaxed) {
-                    // give the game a moment to create its window
+                    // give the game a moment to create its window (up to 20 s):
+                    // the recording takes just that window's area
                     thread::sleep(Duration::from_secs(3));
+                    if let Some(p) = pid {
+                        let t0 = Instant::now();
+                        while window::game_area(p).is_none() && t0.elapsed() < Duration::from_secs(20) {
+                            thread::sleep(Duration::from_millis(500));
+                        }
+                    }
                     if let Err(e) = start_session(&app, &st, pid, true) {
                         *lk(&st.last_error) = Some(e);
                     }

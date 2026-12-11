@@ -319,6 +319,18 @@ impl Recording {
 
     /// ffmpeg died (capture lost): start the next part in the same session.
     pub fn restart(&mut self) -> Result<(), String> {
+        // the capture is usually lost because the game changed its window or
+        // display mode: follow the window, keeping the session's picture size
+        if let Some(pid) = self.game_pid {
+            let mut v = self.settings.video.clone();
+            if apply_game_window(&mut v, pid) {
+                let size = self.meta.lock().map(|m| (m.width, m.height)).unwrap_or((0, 0));
+                if size.0 > 0 && size.1 > 0 {
+                    v.out_size = Some(size);
+                }
+                self.settings.video = v;
+            }
+        }
         // the old audio threads only feed a dead pipe now: tear them down in the
         // background so the next part starts without waiting for WASAPI
         if let Some(a) = self.audio.take() {
@@ -872,6 +884,29 @@ pub fn repair_av1_segments(ffmpeg_path: &Path, dir: &Path, fps: u32, enc: &str) 
         repaired += 1;
     }
     Ok(repaired)
+}
+
+/// Record only the game's window: set the monitor's current size and the
+/// window's area on it. Only when the game is on the screen being recorded
+/// (same size, or the primary one when the first screen is recorded).
+/// Returns whether the game window was found there.
+pub fn apply_game_window(v: &mut crate::settings::VideoSettings, pid: u32) -> bool {
+    let Some(a) = crate::window::game_area(pid) else {
+        return false;
+    };
+    let same_screen = (a.monitor_w, a.monitor_h) == (v.monitor_width, v.monitor_height)
+        || (a.primary && v.monitor_index == 0);
+    if !same_screen {
+        return false;
+    }
+    v.monitor_width = a.monitor_w;
+    v.monitor_height = a.monitor_h;
+    v.window = if (a.x, a.y, a.w, a.h) == (0, 0, a.monitor_w, a.monitor_h) {
+        None
+    } else {
+        Some((a.x, a.y, a.w, a.h))
+    };
+    true
 }
 
 /// Bytes written so far (the segment muxer does not report total_size).
