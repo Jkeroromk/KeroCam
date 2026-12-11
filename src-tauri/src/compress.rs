@@ -132,6 +132,17 @@ pub fn plays_in_app(encoder: &str) -> bool {
     encoder.starts_with("h264") || encoder.starts_with("av1") || encoder == ffmpeg::SOFTWARE_ENCODER
 }
 
+/// Whether a re-encoded file of `after` seconds holds all of the `before`
+/// seconds. Compression replaces files that still play, so it's strict (1 s).
+/// Conversion replaces files the player can't show anyway: the container
+/// length of a stream-copied recording (keyframe-aligned cuts, parts joined,
+/// audio a little longer than the picture) can be off by a GOP or two after
+/// a real decode, so it allows 2 s or 1 %, whichever is more.
+fn whole(before: f64, after: f64, converting: bool) -> bool {
+    let slack = if converting { (before * 0.01).max(2.0) } else { 1.0 };
+    (before - after).abs() < slack
+}
+
 /// Re-encode a file's video with `video_args` (audio copied as it is) and
 /// replace the file when the result is whole. With `keep_if_below`, the new
 /// file is only kept when it's at most that share of the old one.
@@ -163,6 +174,29 @@ fn reencode(
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    // read stderr as it comes: a noisy decode (warnings for a damaged
+    // stream) must not fill the pipe and stall ffmpeg
+    let err_log = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    if let Some(mut errp) = child.stderr.take() {
+        let err_log = err_log.clone();
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = errp.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                if let Ok(mut l) = err_log.lock() {
+                    l.push_str(&String::from_utf8_lossy(&buf[..n]));
+                    if l.len() > 64 * 1024 {
+                        let cut = l.len() - 32 * 1024;
+                        let cut = (cut..l.len()).find(|&i| l.is_char_boundary(i)).unwrap_or(l.len());
+                        l.drain(..cut);
+                    }
+                }
+            }
+        });
+    }
     let done_s = std::sync::Arc::new(std::sync::Mutex::new(0f64));
     if let Some(out) = child.stdout.take() {
         let done_s = done_s.clone();
@@ -184,11 +218,9 @@ fn reencode(
         match child.try_wait() {
             Ok(Some(status)) => {
                 if !status.success() {
-                    let mut err = String::new();
-                    if let Some(mut s) = child.stderr.take() {
-                        use std::io::Read;
-                        let _ = s.read_to_string(&mut err);
-                    }
+                    // let the reader catch the last lines
+                    std::thread::sleep(Duration::from_millis(200));
+                    let err = err_log.lock().map(|l| l.clone()).unwrap_or_default();
                     let _ = fs::remove_file(&tmp);
                     return Err(tr(
                         format!("压缩失败：{}", ffmpeg::tail(&err, 4)),
@@ -221,14 +253,22 @@ fn reencode(
     let old_len = before.0;
     let new_len = fs::metadata(&tmp).map(|m| m.len()).unwrap_or(0);
     // the new file must be whole: same length as the original
-    let same_len = match (dur, ffmpeg::probe_duration(ff, &tmp)) {
-        (Some(a), Some(b)) => (a - b).abs() < 1.0,
-        (None, _) => true,
-        _ => false,
-    };
-    if new_len == 0 || !same_len {
+    let new_dur = ffmpeg::probe_duration(ff, &tmp);
+    if new_len == 0 || (dur.is_some() && new_dur.is_none()) {
         let _ = fs::remove_file(&tmp);
-        return Err(tr("压缩后的文件不完整，原文件保留", "The compressed file was incomplete; kept the original"));
+        return Err(tr(
+            "转换出来的文件是空的或读不出来，原文件保留",
+            "The re-encoded file was empty or unreadable; kept the original",
+        ));
+    }
+    if let (Some(a), Some(b)) = (dur, new_dur) {
+        if !whole(a, b, keep_if_below.is_none()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(tr(
+                format!("转换出来的文件长度不对（原来 {a:.1} 秒，转换后 {b:.1} 秒），原文件保留"),
+                format!("The re-encoded file has the wrong length ({a:.1} s before, {b:.1} s after); kept the original"),
+            ));
+        }
     }
     if keep_if_below.is_some_and(|k| (new_len as f64) > old_len as f64 * k) {
         let _ = fs::remove_file(&tmp);
@@ -279,6 +319,17 @@ pub fn due_list(lib: &Lib, older_than_days: u32, now_ms: i64) -> Vec<MatchRecord
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn length_check_is_strict_for_compression_looser_for_conversion() {
+        assert!(whole(410.0, 409.5, false));
+        assert!(!whole(410.0, 408.5, false));
+        // conversion: a GOP or two off is fine, a cut-off file is not
+        assert!(whole(410.0, 407.0, true));
+        assert!(!whole(410.0, 380.0, true));
+        assert!(whole(12.0, 10.5, true));
+        assert!(!whole(12.0, 9.0, true));
+    }
 
     #[test]
     fn due_after_the_set_days_only_once() {
