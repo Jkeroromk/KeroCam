@@ -1,6 +1,6 @@
 [package]
 name = "kerocam"
-version = "2.10.0"
+version = "2.11.0"
 description = "PUBG highlight recorder"
 edition = "2021"
 
