@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, ChevronDown, ChevronRight, Clapperboard, FolderOpen, Play, Star, Trash2, RotateCcw } from "lucide-react";
-import { api, errText, fileUrl, highlightBounds, joinPath, type Highlight, type LolStats, type MatchRecord } from "../lib/api";
+import { api, errText, fileUrl, on, highlightBounds, joinPath, type Highlight, type LolStats, type MatchRecord } from "../lib/api";
 import { bytes, clock, eventLine, isLol, kda, kindLabel, when } from "../lib/format";
 import { gameDef } from "../lib/games";
 import { ChampIcon } from "./Library";
@@ -98,6 +98,8 @@ function Scoreboard(props: { l: LolStats }) {
   );
 }
 
+const HEVC_BAD_KEY = "kerocam.hevcUnplayable";
+
 export default function MatchView(props: { id: string; back: () => void; libVersion?: number; openEdit?: () => void }) {
   const [m, setM] = useState<MatchRecord | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -114,6 +116,7 @@ export default function MatchView(props: { id: string; back: () => void; libVers
   const [noPicture, setNoPicture] = useState(false);
   const [converting, setConverting] = useState(false);
   const [convertErr, setConvertErr] = useState<string | null>(null);
+  const [convertPct, setConvertPct] = useState(0);
   // bumped after a conversion so the player loads the new file
   const [fileVer, setFileVer] = useState(0);
   const video = useRef<HTMLVideoElement>(null);
@@ -166,20 +169,15 @@ export default function MatchView(props: { id: string; back: () => void; libVers
 
   useEffect(() => setNoPicture(false), [src]);
 
-  const markNoPicture = () => {
-    if (noPicture) return;
-    setNoPicture(true);
-    // new recordings stop using HEVC (does nothing for other encoders)
-    api.avoidHevc().catch(() => {});
-  };
-  const checkPicture = (v: HTMLVideoElement) => {
-    if (v.readyState >= 2 && v.videoWidth === 0) markNoPicture();
-  };
+  // this PC's player can't show HEVC (found once, remembered): HEVC recordings
+  // get converted as soon as they're opened instead of playing black first
+  const hevcKnownBad = () => localStorage.getItem(HEVC_BAD_KEY) === "1";
 
   const convert = async () => {
-    if (!m) return;
+    if (!m || converting) return;
     setConverting(true);
     setConvertErr(null);
+    setConvertPct(0);
     try {
       const r = await api.makePlayable(m.id);
       setM(r);
@@ -191,6 +189,35 @@ export default function MatchView(props: { id: string; back: () => void; libVers
       setConverting(false);
     }
   };
+
+  const markNoPicture = () => {
+    if (noPicture) return;
+    setNoPicture(true);
+    localStorage.setItem(HEVC_BAD_KEY, "1");
+    // new recordings stop using HEVC (does nothing for other encoders), and the
+    // other HEVC recordings get converted in the background
+    api.avoidHevc().catch(() => {});
+    api.convertUnplayableAll().catch(() => {});
+    convert();
+  };
+  const checkPicture = (v: HTMLVideoElement) => {
+    if (v.readyState >= 2 && v.videoWidth === 0) markNoPicture();
+  };
+
+  // known not to play here: convert right away, no black player first
+  useEffect(() => {
+    if (m && m.encoder.startsWith("hevc") && hevcKnownBad() && !converting) {
+      setNoPicture(true);
+      convert();
+      // also picks up the rest if an earlier pass was paused by a game
+      api.convertUnplayableAll().catch(() => {});
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [m?.id, m?.encoder]);
+
+  useEffect(() => on<{ id: string; pct: number }>("convert-progress", (p) => {
+    if (p.id === props.id) setConvertPct(p.pct);
+  }), [props.id]);
 
   const clipBase = (h: Highlight) => h.fileStart ?? h.start;
   const base = clipsOnly && activeH ? clipBase(activeH) : 0;
@@ -396,25 +423,28 @@ export default function MatchView(props: { id: string; back: () => void; libVers
           <div className="player-frame">
             {src && (noPicture || converting) ? (
               <div className="player-empty">
-                {converting ? (
-                  <div className="player-convert">
-                    <Spinner />
-                    <span>{t("正在转换成能播放的格式，整局录像可能要几分钟……", "Converting to a format the player can show; a whole match can take a few minutes…")}</span>
-                  </div>
-                ) : (
-                  <div className="player-convert">
-                    <span>
-                      {t(
-                        `这段录像是 ${m.encoder || "HEVC"} 编码的，这台电脑的播放器只能放出声音、放不出画面（HEVC 需要微软的「HEVC 视频扩展」）。新的录像已经改用能播放的编码器。`,
-                        `This recording is ${m.encoder || "HEVC"}; this PC's player can play its sound but not its picture (HEVC needs Microsoft's "HEVC Video Extensions"). New recordings now use an encoder that plays.`,
-                      )}
-                    </span>
-                    <Button small onClick={convert}>
-                      {t("转换成能播放的格式", "Convert so it plays")}
-                    </Button>
-                    {convertErr && <span className="player-convert-err">{convertErr}</span>}
-                  </div>
-                )}
+                <div className="player-convert">
+                  {convertErr ? (
+                    <>
+                      <span>{t("这段录像没能转换成能播放的格式", "Couldn't convert this recording so it plays")}</span>
+                      <span className="player-convert-err">{convertErr}</span>
+                      <Button small onClick={convert}>
+                        {t("再试一次", "Try again")}
+                      </Button>
+                    </>
+                  ) : (
+                    <>
+                      <Spinner />
+                      <span>
+                        {t("正在把这段录像转换成能播放的格式", "Converting this recording so it plays")}
+                        {convertPct > 0 ? ` ${convertPct}%` : "…"}
+                      </span>
+                      <span className="player-convert-note">
+                        {t("只需要转一次，转完以后直接播放", "Only once; it plays right away afterwards")}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
             ) : src ? (
               <video

@@ -90,6 +90,10 @@ pub struct AppState {
     compress_tx: Mutex<Option<Sender<bool>>>,
     /// "compressing 2 / 5" while it works
     compressing: Mutex<Option<String>>,
+    /// recordings being converted so the player can show them (by id)
+    converting: Mutex<Vec<String>>,
+    /// the background pass converting every HEVC recording is running
+    converting_all: AtomicBool,
     /// the GPU's AV1 encoder: None = not probed yet, Some(None) = there is none
     av1: Mutex<Option<Option<String>>>,
     /// an edit export is running; set to stop it
@@ -1921,26 +1925,99 @@ async fn avoid_hevc(app: AppHandle, st: State<'_, St>) -> Result<Option<String>,
     .await
 }
 
-/// Re-encode a recording the player can't show (HEVC) into AV1 or H.264.
-#[tauri::command]
-async fn make_playable(st: State<'_, St>, id: String) -> Result<MatchRecord, String> {
-    let st = st.inner().clone();
-    blocking(move || {
-        let lib = st.lib()?;
-        let ff = st.ffmpeg()?;
-        let rec = lib.get(&id).ok_or_else(no_record)?;
-        let known = known_encoders(&st, &ff);
-        let enc = ffmpeg::playable_encoder(&rec.encoder, Some(&known));
-        for f in compress::files_of(&rec) {
-            compress::convert_file(&ff, &f, &enc)?;
+/// Re-encode one recording the player can't show (HEVC) into H.264 (or AV1),
+/// sending `convert-progress` {id, pct} while it works. Only one conversion
+/// per recording at a time: a second caller waits and gets the result.
+fn convert_record(app: &AppHandle, st: &AppState, lib: &Lib, ff: &Path, id: &str) -> Result<MatchRecord, String> {
+    loop {
+        {
+            let mut c = lk(&st.converting);
+            if !c.iter().any(|x| x == id) {
+                c.push(id.to_string());
+                break;
+            }
         }
-        let mut now = lib.get(&id).ok_or_else(no_record)?;
+        thread::sleep(Duration::from_millis(500));
+    }
+    let res = (|| -> Result<MatchRecord, String> {
+        let rec = lib.get(id).ok_or_else(no_record)?;
+        // done meanwhile (by the background pass), or nothing to do
+        if compress::plays_in_app(&rec.encoder) {
+            return Ok(rec);
+        }
+        let known = known_encoders(st, ff);
+        let enc = ffmpeg::playable_encoder(&rec.encoder, Some(&known));
+        let files = compress::files_of(&rec);
+        let n = files.len().max(1) as f64;
+        for (i, f) in files.iter().enumerate() {
+            let emit = |p: f64| {
+                let pct = (((i as f64) + p) / n * 100.0).round() as u32;
+                let _ = app.emit("convert-progress", serde_json::json!({ "id": id, "pct": pct }));
+            };
+            compress::convert_file(ff, f, &enc, &emit)?;
+        }
+        let mut now = lib.get(id).ok_or_else(no_record)?;
         now.encoder = compress::playable_codec(&enc).to_string();
         now.size_bytes = library::folder_size(Path::new(&now.dir));
         lib.save(&now)?;
         Ok(now)
+    })();
+    lk(&st.converting).retain(|x| x != id);
+    res
+}
+
+/// Convert one recording now (the player is waiting for it).
+#[tauri::command]
+async fn make_playable(app: AppHandle, st: State<'_, St>, id: String) -> Result<MatchRecord, String> {
+    let st = st.inner().clone();
+    blocking(move || {
+        let lib = st.lib()?;
+        let ff = st.ffmpeg()?;
+        convert_record(&app, &st, &lib, &ff, &id)
     })
     .await
+}
+
+/// The player can't show HEVC on this PC: convert every HEVC recording in the
+/// background, one at a time and not while a game runs, so they all just
+/// play from now on.
+#[tauri::command]
+fn convert_unplayable_all(app: AppHandle, st: State<'_, St>) {
+    let st = st.inner().clone();
+    if st.converting_all.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    thread::spawn(move || {
+        let run = || -> Result<(), String> {
+            let lib = st.lib()?;
+            let ff = st.ffmpeg()?;
+            let todo: Vec<String> = lib
+                .list()
+                .into_iter()
+                .filter(|m| m.encoder.starts_with("hevc"))
+                .map(|m| m.id)
+                .collect();
+            let total = todo.len();
+            for (i, id) in todo.iter().enumerate() {
+                if compress_blocked(&st) {
+                    break;
+                }
+                *lk(&st.compressing) = Some(i18n::tr(
+                    format!("正在把旧录像转换成能播放的格式 {} / {}", i + 1, total),
+                    format!("Converting old recordings so they play {} / {}", i + 1, total),
+                ));
+                emit_status(&app, &st);
+                if convert_record(&app, &st, &lib, &ff, id).is_ok() {
+                    let _ = app.emit("library-changed", 0);
+                }
+            }
+            Ok(())
+        };
+        let _ = run();
+        *lk(&st.compressing) = None;
+        emit_status(&app, &st);
+        st.converting_all.store(false, Ordering::Relaxed);
+    });
 }
 
 #[tauri::command]
@@ -2583,6 +2660,8 @@ pub fn run() {
                 process_tx: Mutex::new(None),
                 compress_tx: Mutex::new(None),
                 compressing: Mutex::new(None),
+                converting: Mutex::new(Vec::new()),
+                converting_all: AtomicBool::new(false),
                 av1: Mutex::new(None),
                 editing: AtomicBool::new(false),
                 edit_stop: AtomicBool::new(false),
@@ -2720,6 +2799,7 @@ pub fn run() {
             compress_now,
             avoid_hevc,
             make_playable,
+            convert_unplayable_all,
             match_route,
             export_clip,
             export_montage,

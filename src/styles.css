@@ -1394,6 +1394,10 @@ html.is-mini .spinner {
   max-width: 560px;
   line-height: 1.6;
 }
+.player-convert-note {
+  color: var(--muted);
+  font-size: 12px;
+}
 .player-convert-err {
   color: var(--red, #e5484d);
   font-size: 12px;

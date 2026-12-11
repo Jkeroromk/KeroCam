@@ -83,7 +83,7 @@ pub enum FileResult {
 /// Re-encode one file. `stop` is asked twice a second; when it says so the
 /// encode is abandoned and the original stays.
 pub fn compress_file(ff: &Path, file: &Path, enc: &str, stop: &dyn Fn() -> bool) -> Result<FileResult, String> {
-    reencode(ff, file, encoder_args(enc), Some(KEEP_IF_BELOW), stop)
+    reencode(ff, file, encoder_args(enc), Some(KEEP_IF_BELOW), stop, &|_| {})
 }
 
 /// Video arguments that turn a recording the app's player can't show (HEVC
@@ -122,8 +122,14 @@ pub fn playable_codec(enc: &str) -> &'static str {
 
 /// Re-encode one file so the app's player can show it. Always kept (unlike
 /// compression), and it may take a few minutes for a whole match.
-pub fn convert_file(ff: &Path, file: &Path, enc: &str) -> Result<(), String> {
-    reencode(ff, file, playable_args(enc), None, &|| false).map(|_| ())
+/// `progress` gets the share done (0..1) about twice a second.
+pub fn convert_file(ff: &Path, file: &Path, enc: &str, progress: &dyn Fn(f64)) -> Result<(), String> {
+    reencode(ff, file, playable_args(enc), None, &|| false, progress).map(|_| ())
+}
+
+/// Recordings in these play in the app's player (WebView2) on any PC.
+pub fn plays_in_app(encoder: &str) -> bool {
+    encoder.starts_with("h264") || encoder.starts_with("av1") || encoder == ffmpeg::SOFTWARE_ENCODER
 }
 
 /// Re-encode a file's video with `video_args` (audio copied as it is) and
@@ -135,6 +141,7 @@ fn reencode(
     video_args: Vec<String>,
     keep_if_below: Option<f64>,
     stop: &dyn Fn() -> bool,
+    progress: &dyn Fn(f64),
 ) -> Result<FileResult, String> {
     let before = stamp(file).ok_or_else(|| tr("找不到录像文件", "Recording file not found"))?;
     let dur = ffmpeg::probe_duration(ff, file);
@@ -144,16 +151,35 @@ fn reencode(
     args.push(file.to_string_lossy().to_string());
     // every stream as it is (all audio tracks, their names), only the video re-encoded
     args.extend(["-map", "0", "-map_metadata", "0"].iter().map(|s| s.to_string()));
+    // how far it got, read from stdout
+    args.extend(["-nostats", "-progress", "pipe:1"].iter().map(|s| s.to_string()));
     args.extend(video_args);
     args.extend(["-g", "240", "-c:a", "copy", "-movflags", "+faststart"].iter().map(|s| s.to_string()));
     args.push(tmp.to_string_lossy().to_string());
 
     let mut child = ffmpeg::command(ff, IDLE)
         .args(&args)
-        .stdout(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| e.to_string())?;
+    let done_s = std::sync::Arc::new(std::sync::Mutex::new(0f64));
+    if let Some(out) = child.stdout.take() {
+        let done_s = done_s.clone();
+        std::thread::spawn(move || {
+            use std::io::BufRead;
+            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+                // out_time_us (and the misnamed out_time_ms) are microseconds
+                if let Some(v) = line.strip_prefix("out_time_us=") {
+                    if let Ok(us) = v.trim().parse::<f64>() {
+                        if let Ok(mut d) = done_s.lock() {
+                            *d = us / 1_000_000.0;
+                        }
+                    }
+                }
+            }
+        });
+    }
     loop {
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -177,6 +203,11 @@ fn reencode(
                     let _ = child.wait();
                     let _ = fs::remove_file(&tmp);
                     return Err(tr("压缩暂停了", "Compression paused"));
+                }
+                if let (Some(total), Ok(d)) = (dur, done_s.lock()) {
+                    if total > 0.0 {
+                        progress((*d / total).clamp(0.0, 1.0));
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(500));
             }
