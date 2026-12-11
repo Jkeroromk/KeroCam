@@ -579,6 +579,8 @@ export const api = {
   avoidHevc: () => invoke<string | null>("avoid_hevc"),
   /** re-encode a recording the player can't show into AV1 / H.264 */
   makePlayable: (id: string) => invoke<MatchRecord>("make_playable", { id }),
+  /** convert every HEVC recording in the background (progress via "convert-progress") */
+  convertUnplayableAll: () => invoke<void>("convert_unplayable_all"),
   matchRoute: (id: string) => invoke<RouteView>("match_route", { id }),
   mapHd: (map: string) => invoke<string>("map_hd", { map }),
   checkFfmpeg: (path: string | null) => invoke<FfmpegInfo | null>("check_ffmpeg", { path }),
